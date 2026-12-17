@@ -1,0 +1,65 @@
+id,name,region
+chin_tuck,Chin tuck,neck
+neck_rotation,Neck rotation,neck
+neck_side_bend,Neck side bend,neck
+neck_extension,Neck extension,neck
+shoulder_blade_squeeze,Shoulder blade squeeze,neck
+upper_trapezius_stretch,Upper trapezius stretch,neck
+shoulder_front_raise,Shoulder front raise,shoulder
+shoulder_side_raise,Shoulder side raise,shoulder
+shoulder_external_rotation,Shoulder external rotation,shoulder
+shoulder_internal_rotation,Shoulder internal rotation,shoulder
+pendulum_swing,Pendulum swing,shoulder
+wall_slide,Wall slide,shoulder
+wall_push_up,Wall push up,shoulder
+shoulder_shrug,Shoulder shrug,shoulder
+table_slide,Table slide,shoulder
+bicep_curl,Bicep curl,elbow_wrist_hand
+triceps_extension,Triceps extension,elbow_wrist_hand
+forearm_rotation,Forearm rotation,elbow_wrist_hand
+wrist_curl,Wrist curl,elbow_wrist_hand
+wrist_extension,Wrist extension,elbow_wrist_hand
+grip_squeeze,Grip squeeze,elbow_wrist_hand
+finger_spread,Finger spread,elbow_wrist_hand
+pelvic_tilt,Pelvic tilt,back_core
+bird_dog,Bird dog,back_core
+dead_bug,Dead bug,back_core
+knee_to_chest,Knee to chest,back_core
+lower_trunk_rotation,Lower trunk rotation,back_core
+prone_press_up,Prone press up,back_core
+side_plank_on_knees,Side plank on knees,back_core
+glute_bridge,Glute bridge,hip
+clamshell,Clamshell,hip
+side_lying_leg_lift,Side lying leg lift,hip
+standing_hip_abduction,Standing hip abduction,hip
+standing_hip_extension,Standing hip extension,hip
+marching,Marching,hip
+hip_flexor_stretch,Hip flexor stretch,hip
+seated_knee_extension,Seated knee extension,knee
+standing_knee_bend,Standing knee bend,knee
+straight_leg_raise,Straight leg raise,knee
+mini_squat,Mini squat,knee
+heel_slide,Heel slide,knee
+quad_set,Quad set,knee
+step_up,Step up,knee
+sit_to_stand,Sit to stand,knee
+ankle_pumps,Ankle pumps,ankle_foot
+heel_raise,Heel raise,ankle_foot
+toe_raise,Toe raise,ankle_foot
+ankle_circles,Ankle circles,ankle_foot
+towel_scrunch,Towel scrunch,ankle_foot
+calf_stretch,Calf stretch,ankle_foot
+single_leg_stand,Single leg stand,balance
+tandem_stand,Tandem stand,balance
+heel_to_toe_walk,Heel to toe walk,balance
+side_stepping,Side stepping,balance
+weight_shifting,Weight shifting,balance
+hamstring_stretch,Hamstring stretch,stretching
+quadriceps_stretch,Quadriceps stretch,stretching
+chest_doorway_stretch,Chest doorway stretch,stretching
+figure_four_stretch,Figure four stretch,stretching
+step_down,Step down,functional
+wall_sit,Wall sit,functional
+lunge,Lunge,functional
+arm_circles,Arm circles,warm_up
+trunk_rotation_in_standing,Trunk rotation in standing,warm_up

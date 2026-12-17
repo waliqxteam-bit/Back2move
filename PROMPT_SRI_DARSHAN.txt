@@ -1,0 +1,5 @@
+I am Sri Darshan. I have attached the Back2Move app (zip).
+Read docs/STORY.md, docs/CONTRACT.md and docs/WORKER_A_SRI_DARSHAN.md.
+Then do D1 only. Run python tools/check.py, show me the result, list the files you changed so I can upload them to GitHub, update my tracker and stop.
+
+Later I will type: "Do <phase>", "<phase> done" (write a short message for my teammate) or "Status".

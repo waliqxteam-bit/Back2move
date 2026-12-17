@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Back2Move test lab</title>
+<style>body{margin:auto;max-width:640px;padding:10px;background:#111;color:#eee;font:15px system-ui}select,input,button{font:inherit;padding:8px;border-radius:8px}input{width:3.5em}#v{position:relative;transform:scaleX(-1);margin:8px 0}video,#c{width:100%;display:block}#c{position:absolute;inset:0;height:100%}.r{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.p{flex:1;text-align:center;padding:6px;border-radius:8px;background:#333}.on{background:#2a8fd0}#s{padding:10px;border-radius:8px;background:#555;margin:6px 0}#g{width:100%;height:90px;background:#1b1b1b}b{font-size:28px}</style>
+<h2>Back2Move test lab</h2><p>Owner testing only, not for patients. Video stays on this device.</p>
+<div class="r"><select id="ex"></select>Reps<input id="nr" type="number" value="10">Sets<input id="ns" type="number" value="3"><button id="go">Start camera</button><button id="stop">Pain / Stop</button></div>
+<p id="hint"></p><div id="s">Press Start camera</div>
+<div id="v"><video id="cam" playsinline muted></video><canvas id="c"></canvas></div>
+<div class="r" id="ph"><span class="p">Ready</span><span class="p">Move</span><span class="p">Hold</span><span class="p">Return</span></div>
+<p>Set <b id="set">1</b> &nbsp; Rep <b id="rep">0</b> &nbsp; <span id="t"></span></p><canvas id="g" width="600" height="90"></canvas><div id="log"></div>
+<script type="module">
+import {PoseLandmarker as P,FilesetResolver} from './vendor/vision_bundle.mjs';
+// Counting thresholds in degrees are mechanical, not clinical. [name, left joints, start, end, camera]
+const EX=[['Sit to stand',[23,25,27],100,155,'side'],['Mini squat',[23,25,27],165,135,'side'],['Seated knee extension',[23,25,27],105,155,'side'],['Bicep curl',[11,13,15],150,70,'side'],['Shoulder front raise',[23,11,13],30,80,'side'],['Shoulder side raise',[23,11,13],30,80,'front']];
+const $=i=>document.getElementById(i),cam=$('cam'),c=$('c'),x=c.getContext('2d'),g=$('g').getContext('2d');
+let model,run=false,rep=0,set=1,state=0,n=0,t0=0,tm=0,hist=[],bad=false,said='';
+EX.forEach((e,i)=>$('ex').add(new Option(e[0],i)));
+const say=m=>{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(m))};
+function reset(){rep=0;set=1;state=n=0;hist=[];$('log').innerHTML='';$('rep').textContent=0;$('set').textContent=1;$('hint').textContent='Camera view: '+EX[$('ex').value][4]+'. Show your whole body.'}
+$('ex').onchange=reset;reset();
+function status(m,col){$('s').textContent=m;$('s').style.background=col;if(m!==said&&col!=='#555')say(m);said=m}
+function phase(i){[...$('ph').children].forEach((e,k)=>e.className=k===i?'p on':'p')}
+const ang=(a,b,d)=>{const f=p=>Math.atan2((p.y-b.y)*c.height,(p.x-b.x)*c.width);let r=Math.abs(f(a)-f(d))*180/Math.PI;return r>180?360-r:r};
+function track(l){const [name,left,start,end]=EX[$('ex').value];
+ const vis=a=>Math.min(...a.map(i=>l[i].visibility));const right=left.map(i=>i+1);const j=vis(left)>=vis(right)?left:right;
+ if(vis(j)<.6){n=0;status("Can't see you",'#555');return}
+ const a=ang(...j.map(i=>l[i]));const s=Math.max(0,Math.min(1,(a-start)/(end-start)));
+ hist.push(s);if(hist.length>150)hist.shift();g.clearRect(0,0,600,90);g.beginPath();g.strokeStyle='#4bd';g.lineWidth=3;hist.forEach((v,i)=>g.lineTo(i*4,85-v*80));g.stroke();
+ const side=j===left?0:1;let cue='';
+ if(name==='Bicep curl'&&ang(l[23+side],l[11+side],l[13+side])>35)cue='Keep your elbow by your side';
+ if(name.includes('raise')&&ang(l[11+side],l[13+side],l[15+side])<145)cue='Keep your arm straight';
+ if(cue){bad=true;status(cue,'#b3261e')}else status('Tracking','#2e7d32');
+ const now=performance.now();const want=state===0?s>.95:s<.1;n=want?n+1:0;
+ if(state===0){phase(s<.1?0:1);if(s<.1)t0=now}else phase(s>.9?2:3),s>.9&&(tm=now);
+ if(n<4)return;n=0;
+ if(state===0){state=1;tm=now;return}
+ state=0;rep++;$('rep').textContent=rep;const up=((tm-t0)/1000).toFixed(1),down=((now-tm)/1000).toFixed(1);
+ $('t').textContent=`move ${up}s, return ${down}s`;$('log').insertAdjacentHTML('afterbegin',`<div>${bad?'🟥':'🟩'} Set ${set} rep ${rep}: move ${up}s, return ${down}s</div>`);bad=false;say(String(rep));
+ if(rep>=+$('nr').value){if(set>=+$('ns').value){halt();status('All sets done','#2a8fd0')}else{set++;rep=0;$('set').textContent=set;say('Set done. Rest.')}}}
+function halt(){run=false;cam.srcObject?.getTracks().forEach(t=>t.stop())}
+$('stop').onclick=()=>{halt();status('Stopped. If you have pain, rest and contact your physiotherapist.','#b3261e')};
+let last=-1;function loop(){if(!run)return;requestAnimationFrame(loop);if(cam.currentTime===last)return;last=cam.currentTime;
+ const l=model.detectForVideo(cam,performance.now()).landmarks[0];x.clearRect(0,0,c.width,c.height);
+ if(!l){status("Can't see you",'#555');return}
+ x.strokeStyle='#8f4';x.lineWidth=3;P.POSE_CONNECTIONS.forEach(({start,end})=>{x.beginPath();x.moveTo(l[start].x*c.width,l[start].y*c.height);x.lineTo(l[end].x*c.width,l[end].y*c.height);x.stroke()});
+ x.fillStyle='#fff';l.forEach(p=>{x.globalAlpha=p.visibility>.6?1:.25;x.beginPath();x.arc(p.x*c.width,p.y*c.height,4,0,7);x.fill()});x.globalAlpha=1;track(l)}
+$('go').onclick=async()=>{try{reset();status('Loading…','#555');
+ if(!model){const local='models/pose_landmarker_lite.task';const ok=await fetch(local,{method:'HEAD'}).then(r=>r.ok).catch(()=>false);
+  model=await P.createFromOptions(await FilesetResolver.forVisionTasks('vendor/wasm'),{baseOptions:{modelAssetPath:ok?local:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task'},runningMode:'VIDEO',numPoses:1})}
+ cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});await cam.play();c.width=cam.videoWidth;c.height=cam.videoHeight;run=true;loop()}catch(e){status('Could not start: '+e.message,'#b3261e')}};
+</script></html>

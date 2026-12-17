@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Back2Move</title>
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="manifest.json">
+<style>
+:root{--bg:#f6f8f7;--card:#fff;--ink:#12201d;--mute:#5b6b67;--line:#dbe4e1;--brand:#0f766e;--brand-ink:#fff;--warn:#b45309;--danger:#b91c1c;--ok:#15803d;--soft:#e6f2ef}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1514;--card:#16201e;--ink:#e8f0ee;--mute:#9bb0ab;--line:#26342f;--brand:#2dd4bf;--brand-ink:#04211d;--warn:#f59e0b;--danger:#f87171;--ok:#4ade80;--soft:#14302b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:1.05rem;margin:0;flex:1}header .tag{font-size:.75rem;color:var(--mute)}
+main{max-width:760px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+h2{font-size:1.15rem;margin:0 0 8px}h3{font-size:1rem;margin:12px 0 6px}p{margin:6px 0}.mute{color:var(--mute);font-size:.9rem}
+label{display:block;font-size:.85rem;color:var(--mute);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+button{font:inherit;border:0;border-radius:10px;padding:10px 16px;background:var(--brand);color:var(--brand-ink);cursor:pointer;font-weight:600}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}button.danger{background:var(--danger);color:#fff}
+button:disabled{opacity:.5;cursor:not-allowed}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:0 0 auto}.grow{flex:1 1 160px!important}
+.badge{display:inline-block;font-size:.72rem;padding:2px 8px;border-radius:99px;background:var(--soft);color:var(--brand);font-weight:600}
+.badge.warn{background:#fef3c7;color:#92400e}.badge.danger{background:#fee2e2;color:#991b1b}.badge.ok{background:#dcfce7;color:#166534}
+.item{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.item:first-child{border-top:0}
+.notice{background:var(--soft);border-radius:10px;padding:10px 12px;font-size:.9rem}
+.pain{position:fixed;right:14px;bottom:14px;background:var(--danger);color:#fff;padding:14px 20px;border-radius:99px;box-shadow:0 4px 14px #0004}
+.otp{font-size:2rem;letter-spacing:.3em;font-weight:700;text-align:center;padding:10px;background:var(--soft);border-radius:10px}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:6px 4px;border-top:1px solid var(--line);text-align:left}
+.steps{display:flex;gap:6px;margin-bottom:12px}.steps span{flex:1;height:5px;border-radius:9px;background:var(--line)}.steps span.on{background:var(--brand)}
+footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:var(--mute)}
+</style>
+</head>
+<body>
+<header><h1>Back2Move</h1><span class="tag" id="mode"></span><span id="hdr"></span></header>
+<main id="app"></main>
+<footer id="foot"></footer>
+<script src="vendor/three/three.min.js"></script>
+<script src="vendor/three/OrbitControls.js"></script>
+<script src="engine.js"></script>
+<script src="avatar.js"></script>
+<script src="avatar3d.js"></script>
+<script src="coach.js"></script>
+<script src="config.js" onerror="window.PHYSIO_CONFIG={}"></script>
+<script>
+"use strict";
+/* ---------- Fixed wording (legal-guardrails.md, word for word) ---------- */
+const INTENDED_USE="This app lets a physiotherapist share a home exercise plan chosen by them with their patient, send reminders and see whether exercises were completed. It counts repetitions and gives simple movement-form guidance based on the range the physiotherapist set. It does not diagnose, assess injury, detect pain, recommend treatment or replace a physiotherapist.";
+const CONSENT_VERSION="v0-draft-1";
+const RED_FLAGS=["Chest pain","Dizziness or feeling faint","New numbness or tingling","New swelling"];
+
+/* ---------- Catalogue: ALL DRAFT. Ranges stay null; physio sets them. Visible only in Owner test mode. ---------- */
+const CATALOGUE=[
+ {id:"sit_to_stand",name:"Sit to stand",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",
+  steps:["Sit near the front of a stable chair with your feet flat.","Stand up, then sit back down slowly."]},
+ {id:"glute_bridge",name:"Glute bridge",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
+  steps:["Lie on your back with knees bent and feet flat.","Lift your hips, then lower them slowly."]},
+ {id:"heel_raise",name:"Heel raise",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
+  steps:["Stand holding a counter for balance.","Rise onto your toes, then lower slowly."]},
+ {id:"shoulder_flexion_raise",name:"Shoulder flexion raise",region:"upper_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
+  steps:["Stand tall with arms by your sides.","Raise one arm forward to the height your physiotherapist set, then lower."]}
+];
+
+/* ---------- Data layer: local demo adapter. Same shape as schema.sql, so a Supabase adapter can replace it. ---------- */
+const mem={};const store={
+ get(k,d){try{const v=localStorage.getItem("physio."+k);return v?JSON.parse(v):d}catch(e){return k in mem?mem[k]:d}},
+ set(k,v){mem[k]=v;try{localStorage.setItem("physio."+k,JSON.stringify(v))}catch(e){}}};
+const cfg=window.PHYSIO_CONFIG||{};const LIVE=!!(cfg.SUPABASE_URL&&cfg.SUPABASE_ANON_KEY);
+const db=()=>store.get("db",{patients:[],plans:[],items:[],sessions:[],results:[],pain:[],consents:[]});
+const save=d=>store.set("db",d);
+const uid=()=>Math.random().toString(36).slice(2,10);
+const today=()=>new Date().toISOString().slice(0,10);
+const addDays=(s,n)=>{const d=new Date(s);d.setDate(d.getDate()+n);return d.toISOString().slice(0,10)};
+
+/* ---------- State ---------- */
+let S={role:null,patientId:null,testMode:store.get("test",false),view:"home",sel:null,draft:null,flags:null,flow:"consent"};
+const $=s=>document.querySelector(s);const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const exList=()=>CATALOGUE.filter(e=>e.status==="approved"||S.testMode);
+const exById=id=>CATALOGUE.find(e=>e.id===id);
+
+function render(){
+ $("#mode").textContent=(LIVE?"Supabase":"Local demo")+(navigator.onLine===false?" · Offline (saved on this phone)":"");
+ $("#hdr").innerHTML=S.role?`<button class="ghost" onclick="signOut()">Sign out</button>`:"";
+ $("#foot").innerHTML=`<p>${esc(INTENDED_USE)}</p><p>For adults (18+) only.</p>`;
+ const v={home:home,physio:physio,add:addPatient,build:build,detail:detail,patient:patientApp}[S.view]||home;
+ $("#app").innerHTML=v();
+ mount3d();
+}
+function go(v,x){S.view=v;if(x!==undefined)S.sel=x;render();scrollTo(0,0)}
+function signOut(){S={...S,role:null,patientId:null,view:"home",flow:"consent",flags:null};render()}
+
+/* ---------- Home / sign-in ---------- */
+function home(){return `
+<div class="card"><h2>Welcome</h2><p class="mute">A physiotherapist shares a plan. The patient follows it at home. The physio sees whether it was done.</p>
+<div class="row" style="margin-top:12px"><button class="grow" onclick="S.role='physio';go('physio')">I'm a physiotherapist</button>
+<button class="grow ghost" onclick="go('patient','enter')">I'm a patient</button></div></div>
+<div class="card"><h3>Owner test mode</h3>
+<p class="mute">Draft exercises are visible to the owner/test account only. No exercise is approved yet, so without this switch the plan builder is empty by design.</p>
+<label class="row" style="color:var(--ink)"><input type="checkbox" style="width:auto" ${S.testMode?"checked":""} onchange="S.testMode=this.checked;store.set('test',S.testMode);render()"> Show draft exercises (test plans only)</label></div>
+<div class="card"><h3>About</h3><p class="mute">${esc(INTENDED_USE)}</p><p><a href="privacy.html">Privacy notice</a> · <a href="terms.html">Terms of use</a> · <a href="lab.html">Camera test lab</a></p></div>
+${LIVE?"":`<div class="notice">Running in local demo mode: data stays in this browser. Add your Supabase URL and anon key to config.js to connect.</div>`}`}
+
+/* ---------- Physio dashboard ---------- */
+function statusOf(p){
+ const d=db();const plan=d.plans.filter(x=>x.patient_id===p.id).sort((a,b)=>b.version-a.version)[0];
+ if(!plan)return["No plan",""];
+ if(d.pain.some(e=>d.sessions.find(s=>s.id===e.session_id&&s.plan_id===plan.id)))return["Pain reported","danger"];
+ if(plan.expires_at<today())return["Expired","warn"];
+ if(!d.consents.some(c=>c.patient_id===p.id&&!c.withdrawn_at))return["Not opened",""];
+ return d.sessions.some(s=>s.plan_id===plan.id)?["In progress","ok"]:["Opened",""];}
+function physio(){const d=db();return `
+<div class="row" style="justify-content:space-between;margin-bottom:10px"><h2 style="margin:0">Your patients</h2><button onclick="go('add')">Add patient</button></div>
+${S.testMode?`<div class="notice" style="margin-bottom:12px">Owner test mode is on: plans may include draft exercises and are marked TEST.</div>`:""}
+<div class="card">${d.patients.length?d.patients.map(p=>{const[t,c]=statusOf(p);return `<div class="item"><div><b>${esc(p.name)}</b><div class="mute">${esc(p.contact||"")}</div></div><div class="row"><span class="badge ${c}">${t}</span><button class="ghost" onclick="go('detail','${p.id}')">Open</button></div></div>`}).join(""):`<p class="mute">No patients yet. Add your first patient.</p>`}</div>`}
+
+function addPatient(){return `<div class="card"><h2>Add patient</h2>
+<label>Name</label><input id="pn"><label>Email or phone</label><input id="pc"><label>Note (optional)</label><textarea id="pt" rows="2"></textarea>
+<p class="mute">A consent record is created when the patient first opens their plan.</p>
+<div class="row" style="margin-top:10px"><button onclick="savePatient()">Save</button><button class="ghost" onclick="go('physio')">Cancel</button></div></div>`}
+function savePatient(){const n=$("#pn").value.trim();if(!n){alert("Please enter a name.");return}
+ const d=db();d.patients.push({id:uid(),name:n,contact:$("#pc").value.trim(),note:$("#pt").value.trim()});save(d);go("physio")}
+
+/* ---------- Plan builder ---------- */
+function build(){
+ const p=db().patients.find(x=>x.id===S.sel);const dr=S.draft||(S.draft={items:[],days:7,note:""});
+ const list=exList();
+ return `<div class="card"><h2>Plan for ${esc(p.name)}</h2>
+ <label>Add an exercise</label><div class="row"><select id="ex" class="grow">${list.length?list.map(e=>`<option value="${e.id}">${esc(e.name)}${e.status==="draft"?" (DRAFT)":""}</option>`).join(""):`<option value="">No approved exercises yet</option>`}</select>
+ <button onclick="addItem()" ${list.length?"":"disabled"}>Add</button></div>
+ ${list.length?"":`<p class="mute">Exercises appear here only after a named physiotherapist approves them. Turn on Owner test mode on the home screen to try the flow.</p>`}
+ ${dr.items.map((it,i)=>`<div class="item" style="align-items:flex-start"><div class="grow"><b>${esc(exById(it.exercise_id).name)}</b>
+ <div class="row" style="margin-top:6px"><label style="margin:0">Sets <input type="number" min="1" value="${it.sets}" onchange="dr(${i},'sets',this.value)" style="width:70px"></label>
+ <label style="margin:0">Reps <input type="number" min="1" value="${it.reps}" onchange="dr(${i},'reps',this.value)" style="width:70px"></label>
+ <label style="margin:0">Rest (s) <input type="number" min="0" value="${it.rest_seconds}" onchange="dr(${i},'rest_seconds',this.value)" style="width:80px"></label></div>
+ ${exById(it.exercise_id).mode==="scored"?`<div class="row" style="margin-top:6px"><label style="margin:0">Form range min (°) <input type="number" value="${it.form_min??""}" placeholder="not set" onchange="drOpt(${i},'form_min',this.value)" style="width:100px"></label>
+ <label style="margin:0">max (°) <input type="number" value="${it.form_max??""}" placeholder="not set" onchange="drOpt(${i},'form_max',this.value)" style="width:100px"></label>
+ <label style="margin:0">tolerance (°) <input type="number" min="0" value="${it.form_tol??""}" placeholder="0" onchange="drOpt(${i},'form_tol',this.value)" style="width:90px"></label></div>
+ <div class="mute">Set by you only. Left blank, the patient sees counting only (no green or red).</div>`:""}</div>
+ <button class="ghost" onclick="S.draft.items.splice(${i},1);render()">Remove</button></div>`).join("")}
+ <label>Plan length (days)</label><input type="number" min="1" max="30" value="${dr.days}" onchange="S.draft.days=+this.value">
+ <label>Note to the patient (optional)</label><textarea rows="2" onchange="S.draft.note=this.value">${esc(dr.note)}</textarea>
+ <p class="mute">No form range is pre-filled. Ranges and tolerances come from you per patient.</p>
+ <div class="row" style="margin-top:10px"><button onclick="sendPlan()" ${dr.items.length?"":"disabled"}>Create plan &amp; code</button><button class="ghost" onclick="S.draft=null;go('detail',S.sel)">Cancel</button></div></div>`}
+function addItem(){const id=$("#ex").value;if(!id)return;S.draft.items.push({exercise_id:id,sets:3,reps:10,rest_seconds:30});render()}
+function dr(i,k,v){S.draft.items[i][k]=Math.max(0,+v)}
+function drOpt(i,k,v){S.draft.items[i][k]=v===""?null:+v}
+function sendPlan(){
+ const d=db();const old=d.plans.filter(x=>x.patient_id===S.sel);const dr=S.draft;
+ const plan={id:uid(),patient_id:S.sel,starts_at:today(),expires_at:addDays(today(),dr.days),status:"active",version:old.length+1,
+  note:dr.note,test:dr.items.some(i=>exById(i.exercise_id).status!=="approved"),otp:String(Math.floor(100000+Math.random()*900000))};
+ old.forEach(o=>o.status="superseded");d.plans.push(plan);
+ dr.items.forEach(i=>d.items.push({id:uid(),plan_id:plan.id,...i}));save(d);S.draft=null;go("detail",S.sel)}
+
+/* ---------- Patient detail + weekly report (descriptive wording only) ---------- */
+function detail(){
+ const d=db();const p=d.patients.find(x=>x.id===S.sel);const plan=d.plans.filter(x=>x.patient_id===p.id&&x.status==="active")[0];
+ let rep="";
+ if(plan){
+  const items=d.items.filter(i=>i.plan_id===plan.id);const ses=d.sessions.filter(s=>s.plan_id===plan.id);
+  const days=new Set(ses.map(s=>s.started_at.slice(0,10))).size;
+  const planned=Math.max(1,Math.round((new Date(plan.expires_at)-new Date(plan.starts_at))/864e5));
+  const skipped=d.results.filter(r=>ses.some(s=>s.id===r.session_id)&&r.skipped).length;
+  const pain=d.pain.filter(e=>ses.some(s=>s.id===e.session_id));
+  rep=`<div class="card"><h2>Adherence report</h2>
+  <p>Completed ${days} of ${planned} days. Sessions done: ${ses.length}. Sets skipped: ${skipped}.</p>
+  <table><tr><th>Exercise</th><th>Sets planned</th><th>Sets done</th><th>Reps</th><th>Sets by form: in range / adjust / can't see</th></tr>${items.map(i=>{
+   const rs=d.results.filter(r=>r.plan_item_id===i.id&&r.completed);
+   let fi=0,fa=0,fc=0;rs.forEach(r=>{if((r.cant_see_seconds||0)>(r.set_seconds||1)*.5)fc++;else if((r.in_range_reps||0)+(r.adjust_reps||0)>0){(r.in_range_reps>=r.adjust_reps)?fi++:fa++}});
+   return `<tr><td>${esc(exById(i.exercise_id).name)}</td><td>${i.sets}</td><td>${rs.length}</td><td>${rs.reduce((a,r)=>a+r.reps_done,0)}</td><td>${fi+fa+fc?`${fi} / ${fa} / ${fc}`:"–"}</td></tr>`}).join("")}</table>
+  <h3>Days</h3>${(()=>{const m={};ses.forEach(s=>{const k=s.started_at.slice(0,10);m[k]=m[k]||{n:0,sets:0};m[k].n++});d.results.filter(r=>r.completed&&ses.some(s=>s.id===r.session_id)).forEach(r=>{const s=ses.find(x=>x.id===r.session_id);m[s.started_at.slice(0,10)].sets++});const ks=Object.keys(m).sort();return ks.length?ks.map(k=>`<div class="item"><span>${k}</span><span class="mute">${m[k].n} session${m[k].n>1?"s":""} · ${m[k].sets} sets done</span></div>`).join(""):`<p class="mute">No sessions yet.</p>`})()}
+  <h3>Pain reports</h3>${pain.length?pain.map(e=>`<div class="item"><span>${esc(exById(items.find(i=>i.id===e.plan_item_id)?.exercise_id)?.name||"Session")}</span><span class="mute">${e.occurred_at.slice(0,16).replace("T"," ")}</span></div>`).join(""):`<p class="mute">None reported.</p>`}
+  <p class="mute">Form tallies appear only for sets where you set a form range. Reps are counted by the camera coach or confirmed by the patient. Descriptive counts only; no angles are shown.</p></div>`;}
+ return `<div class="row" style="margin-bottom:10px"><button class="ghost" onclick="go('physio')">Back</button></div>
+ <div class="card"><h2>${esc(p.name)}</h2><p class="mute">${esc(p.contact||"")} ${p.note?"· "+esc(p.note):""}</p>
+ ${plan?`<p>Plan v${plan.version} ${plan.test?'<span class="badge warn">TEST</span>':""} · expires ${plan.expires_at}${plan.expires_at<today()?' <span class="badge warn">Expired</span>':""}</p>
+ <p class="mute">Give the patient this one-time code:</p><div class="otp">${plan.otp}</div>`:`<p class="mute">No plan yet.</p>`}
+ <div class="row" style="margin-top:12px"><button onclick="S.draft=null;go('build','${p.id}')">${plan?"Edit (new version)":"Build plan"}</button>
+ ${plan?`<button class="ghost" onclick="renew('${plan.id}')">Renew +7 days</button>`:""}</div></div>${rep}`}
+function renew(id){const d=db();const pl=d.plans.find(x=>x.id===id);pl.expires_at=addDays(pl.expires_at<today()?today():pl.expires_at,7);save(d);render()}
+
+/* ---------- Patient app ---------- */
+function patientApp(){
+ if(S.flow==="enter"||!S.patientId)return `<div class="card"><h2>Open your plan</h2><label>Code from your physiotherapist</label>
+  <input id="otp" inputmode="numeric" maxlength="6" placeholder="6 digits"><div class="row" style="margin-top:10px"><button onclick="openPlan()">Open</button><button class="ghost" onclick="go('home')">Back</button></div></div>`;
+ const d=db();const p=d.patients.find(x=>x.id===S.patientId);const plan=d.plans.find(x=>x.patient_id===p.id&&x.status==="active");
+ const consent=d.consents.find(c=>c.patient_id===p.id&&!c.withdrawn_at);
+ if(!plan||plan.expires_at<today())return `<div class="card"><h2>This plan has ended</h2><p>Please ask your physiotherapist for your next plan.</p></div>${settings(p)}`;
+ if(!consent)return `<div class="card"><h2>Before you start</h2>
+  <p>This is what the app collects: your name, contact, your plan, rep counts and any pain reports you make. Your physiotherapist and clinic can see these.</p>
+  <p><b>Video never leaves your phone</b> and is not stored. You can withdraw consent or delete your data at any time in Settings.</p>
+  <p class="mute">${esc(INTENDED_USE)}</p>
+  <p class="mute">This app is for adults (18+).</p>
+  <button onclick="accept('${p.id}')">I agree and I am 18 or over</button></div>`;
+ if(S.flow==="redflag")return redflag();
+ if(S.flow==="session")return sessionView(plan,p);
+ const items=d.items.filter(i=>i.plan_id===plan.id);
+ return `${plan.test?'<div class="notice" style="margin-bottom:12px">TEST PLAN: includes draft exercises.</div>':""}
+ <div class="card"><h2>Today's plan</h2>${plan.note?`<p class="notice">${esc(plan.note)}</p>`:""}
+ ${items.map(i=>{const e=exById(i.exercise_id);return `<div class="item"><div><b>${esc(e.name)}</b><div class="mute">${i.sets} sets × ${i.reps} reps · rest ${i.rest_seconds}s</div></div></div>`}).join("")}
+ <button style="margin-top:12px" onclick="S.flags={};S.flow='redflag';render()">Start session</button></div>${settings(p)}`;}
+function openPlan(){const c=$("#otp").value.trim();const d=db();const pl=d.plans.find(x=>x.otp===c&&x.status==="active");
+ if(!pl){alert("That code was not found or is no longer active.");return}S.patientId=pl.patient_id;S.role="patient";S.flow="home";render()}
+function accept(pid){const d=db();d.consents.push({id:uid(),patient_id:pid,text_version:CONSENT_VERSION,accepted_at:new Date().toISOString(),withdrawn_at:null});save(d);render()}
+function redflag(){return `<div class="card"><h2>Quick check</h2><p class="mute">Do you have any of these right now?</p>
+ ${RED_FLAGS.map((q,i)=>`<div class="item"><span>${q}</span><span class="row"><label style="margin:0"><input type="radio" name="r${i}" style="width:auto" onchange="S.flags[${i}]='n'"> No</label><label style="margin:0"><input type="radio" name="r${i}" style="width:auto" onchange="S.flags[${i}]='y'"> Yes</label></span></div>`).join("")}
+ <div class="row" style="margin-top:12px"><button onclick="checkFlags()">Continue</button><button class="ghost" onclick="S.flow='home';render()">Back</button></div></div>`}
+function checkFlags(){if(RED_FLAGS.some((_,i)=>!S.flags[i])){alert("Please answer every question.");return}
+ if(Object.values(S.flags).includes("y")){$("#app").innerHTML=`<div class="card"><h2>Please contact your physiotherapist</h2><p>Today's session is paused. Please speak to your physiotherapist before exercising.</p><button onclick="S.flow='home';render()">Back</button></div>`;return}
+ const d=db();const plan=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");
+ const s={id:uid(),plan_id:plan.id,started_at:new Date().toISOString(),ended_at:null};d.sessions.push(s);save(d);S.session=s.id;S.idx=0;S.set=1;S.reps="";S.flow="session";render()}
+function sessionView(plan,p){
+ const d=db();const items=d.items.filter(i=>i.plan_id===plan.id);const it=items[S.idx];
+ if(!it){const s=d.sessions.find(x=>x.id===S.session);if(s&&!s.ended_at){s.ended_at=new Date().toISOString();save(d)}
+  return `<div class="card"><h2>Session finished</h2><p>Contact your physiotherapist if anything felt wrong.</p><button onclick="S.flow='home';render()">Back to plan</button></div>`}
+ const e=exById(it.exercise_id);
+ return `<div class="steps">${items.map((_,i)=>`<span class="${i<=S.idx?"on":""}"></span>`).join("")}</div>
+ <div class="card"><h2>${esc(e.name)}</h2><p class="mute">Set ${S.set} of ${it.sets} · target ${it.reps} reps</p>
+ ${Avatar.has(e.id)?`<div id="av3"></div><p id="cap" class="mute" style="text-align:center;min-height:1.4em">Drag to turn the figure</p>`:""}
+ <ol>${e.steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>
+ ${e.mode==="scored"?`<button onclick="launchCoach('${it.id}')">Use camera coach</button><p class="mute">The camera runs on your phone only. No video is saved or sent.</p><h3>Or count yourself</h3>`:`<div class="notice">Follow the demonstration and count your own reps.</div>`}
+ <label>Reps you completed</label><input id="reps" type="number" min="0" value="${it.reps}">
+ <div class="row" style="margin-top:12px"><button class="${e.mode==="scored"?"ghost":""}" onclick="doneSet('${it.id}',false)">Set done</button><button class="ghost" onclick="doneSet('${it.id}',true)">Skip set</button></div></div>
+ <button class="pain" onclick="painStop('${it.id}')">Pain – stop</button>`}
+let av3=null;
+function mount3d(){if(av3){av3.dispose();av3=null}const box=document.getElementById("av3");if(!box||S.view!=="patient"||S.flow!=="session")return;
+ const d=db();const pl=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");const it=pl&&d.items.filter(i=>i.plan_id===pl.id)[S.idx];if(!it)return;
+ av3=Avatar3D.mount(box,it.exercise_id,{height:240,onCaption:c=>{const e=document.getElementById("cap");if(e&&e.textContent!==c)e.textContent=c}})}
+function launchCoach(itemId){const d=db();const it=d.items.find(i=>i.id===itemId);const e=exById(it.exercise_id);
+ if(av3){av3.dispose();av3=null}
+ const range=(it.form_min!=null&&it.form_max!=null)?{min:it.form_min,max:it.form_max,tolerance:it.form_tol||0}:null;
+ Coach.open({id:e.id,name:e.name,reps:it.reps,set:S.set,sets:it.sets,item:it.id,steps:e.steps,range,onDone:res=>{
+  if(!res){render();return}
+  if(res.pain){painStop(res.item);return}
+  recordSet(res.item,{reps:res.reps_done,completed:res.completed,in_range:res.in_range_reps,adjust:res.adjust_reps,cant:res.cant_see_seconds,secs:res.set_seconds,source:"camera"});
+ }})}
+function doneSet(itemId,skip){recordSet(itemId,{reps:skip?0:+($("#reps").value||0),completed:!skip,skipped:skip})}
+function recordSet(itemId,o){const d=db();const items=d.items.filter(i=>i.plan_id===d.sessions.find(s=>s.id===S.session).plan_id);const it=items[S.idx];
+ d.results.push({id:uid(),session_id:S.session,plan_item_id:itemId,sets_index:S.set,reps_done:o.reps,completed:o.completed,skipped:!!o.skipped,
+  in_range_reps:o.in_range||0,adjust_reps:o.adjust||0,cant_see_seconds:o.cant||0,set_seconds:o.secs||0,source:o.source||"manual"});save(d);
+ if(o.completed||o.skipped){if(S.set>=it.sets){S.idx++;S.set=1}else S.set++}render()}
+function painStop(itemId){const d=db();d.pain.push({id:uid(),session_id:S.session,plan_item_id:itemId,occurred_at:new Date().toISOString()});save(d);
+ $("#app").innerHTML=`<div class="card"><h2>Stop and rest</h2><p>Please rest now and contact your physiotherapist. Your physiotherapist has been notified.</p><button onclick="S.flow='home';render()">Back to plan</button></div>`}
+function settings(p){return `<div class="card"><h3>Settings</h3><div class="row"><button class="ghost" onclick="withdraw('${p.id}')">Withdraw consent</button><button class="danger" onclick="delData('${p.id}')">Delete my data</button></div></div>`}
+function withdraw(pid){const d=db();d.consents.filter(c=>c.patient_id===pid).forEach(c=>c.withdrawn_at=new Date().toISOString());save(d);S.flow="home";render()}
+function delData(pid){if(!confirm("Delete all your data? This cannot be undone."))return;const d=db();
+ const plans=d.plans.filter(x=>x.patient_id===pid).map(x=>x.id);const ses=d.sessions.filter(s=>plans.includes(s.plan_id)).map(s=>s.id);
+ d.results=d.results.filter(r=>!ses.includes(r.session_id));d.pain=d.pain.filter(r=>!ses.includes(r.session_id));d.sessions=d.sessions.filter(s=>!ses.includes(s.id));
+ d.items=d.items.filter(i=>!plans.includes(i.plan_id));d.plans=d.plans.filter(x=>x.patient_id!==pid);d.consents=d.consents.filter(c=>c.patient_id!==pid);d.patients=d.patients.filter(x=>x.id!==pid);save(d);signOut()}
+if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
+addEventListener("online",render);addEventListener("offline",render);
+render();
+</script>
+</body>
+</html>
