@@ -228,7 +228,7 @@ footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:
     renderer.setSize(w, h); renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     box.innerHTML = ''; box.appendChild(renderer.domElement); renderer.domElement.style.cssText = 'width:100%;height:' + h + 'px;border-radius:10px;touch-action:none';
     const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(35, w / h, .1, 50);
-    cam.position.set(1.25, .5, 1.75); // side-on, slightly rotated so it reads as 3D
+    const kz = Math.max(1, .9 / (w / h)); cam.position.set(.5 + .75 * kz, .5, 1.75 * kz); // side-on, slightly rotated so it reads as 3D; backs off on tall screens
     const ctl = new THREE.OrbitControls(cam, renderer.domElement);
     ctl.target.set(.5, .45, 0); ctl.enablePan = false; ctl.minDistance = 1.5; ctl.maxDistance = 5; ctl.update();
     scene.add(new THREE.HemisphereLight(0xffffff, 0x88aaa5, .9)); const dl = new THREE.DirectionalLight(0xffffff, .6); dl.position.set(2, 3, 2); scene.add(dl);
@@ -262,129 +262,356 @@ footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:
 
 </script>
 <script>
-/* coach.js - Part B. In-page camera coach (overlay inside index.html, no page navigation).
-   MediaPipe runs on this device only. No video or frames leave the device, none are stored. */
+/* coach.js - Part B. Video-call style session (overlay inside index.html, no page navigation).
+   Flow: guide avatar fills the screen with your camera as a small tile -> after the demo (or Skip) the camera
+   becomes the big picture and the avatar moves to the small tile -> MediaPipe skeleton turns green / yellow / red
+   -> voice coaching. MediaPipe runs on this device only. No video or frames leave the device, none are stored. */
 (function (root) {
   const DEFAULT_COUNTING = { signal: 'knee_angle', req: ['sh', 'hip', 'kn', 'an'], down: 110, up: 160, min_phase_ms: 400, consecutive_frames: 5 }; // mechanical, not clinical
   const MODEL = 'models/pose_landmarker_lite.task';
-  const LABEL = { in_range: 'In range', adjust: 'Adjust', cant_see: "Can't see you" };
+  const CLOUD_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+  const CDNS = ['https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14', 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14'];
+  const COL = { good: '#22c55e', improve: '#facc15', bad: '#ef4444', cant_see: '#9aa5a2', idle: '#5eead4' };
+  const LABEL = { good: 'Good', improve: 'Improving', bad: 'Fix it', cant_see: "Can't see you" };
+  const HINT = { good: 'Good form. Keep going.', improve: 'Almost there. A little more.', bad: 'Adjust. Follow the guide in the small window.', cant_see: 'Step back so I can see your whole body.' };
+  const SAY = { good: 'Good', improve: 'Almost, a little more', bad: 'Adjust your form', cant_see: "I couldn't see that rep" };
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14', CLOUD_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
-  const Vision = { cache: null, async get(say) { // shared by the coach and the lab: repo copy if present, else CDN
-    if (this.cache) return this.cache; say('Loading camera tools…');
-    const ok = u => fetch(u, { method: 'HEAD' }).then(r => r.ok).catch(() => false), local = await ok('vendor/vision_bundle.mjs');
-    const vis = await import(local ? './vendor/vision_bundle.mjs' : CDN + '/vision_bundle.mjs'), fs = await vis.FilesetResolver.forVisionTasks(local ? 'vendor/wasm' : CDN + '/wasm');
-    say('Loading the pose model (first time can take a few seconds)…');
-    const lm = await vis.PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: (await ok(MODEL)) ? MODEL : CLOUD_MODEL }, runningMode: 'VIDEO', numPoses: 1 });
-    return this.cache = { lm, conn: vis.PoseLandmarker.POSE_CONNECTIONS };
-  } };
-  const camError = e => e && e.name === 'NotAllowedError' ? 'Camera permission is blocked. Click the camera icon in the address bar, choose Allow, then press Use my camera again.' : e && e.name === 'NotFoundError' ? 'No camera was found on this device.' : (e && e.message || String(e));
+  const timeout = (p, ms, m) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error(m || 'timed out')), ms))]);
+
+  /* ---------- Pose model loader (shared by the coach and the lab). Tries local copy, then two CDNs, GPU then CPU ---------- */
+  const Vision = {
+    cache: null, pending: null,
+    get(say) {
+      say = say || (() => { });
+      if (this.cache) return Promise.resolve(this.cache);
+      if (!this.pending) this.pending = this.load(say).then(v => this.cache = v).finally(() => { this.pending = null });
+      return this.pending;
+    },
+    async load(say) {
+      const ok = u => fetch(u, { method: 'HEAD' }).then(r => r.ok && !/html/i.test(r.headers.get('content-type') || '')).catch(() => false); // a host that answers every path with its home page must not count as "found"
+      const bases = [];
+      if (await ok('vendor/vision_bundle.mjs') && await ok('vendor/wasm/vision_wasm_internal.wasm')) bases.push({ js: './vendor/vision_bundle.mjs', wasm: 'vendor/wasm' });
+      CDNS.forEach(c => bases.push({ js: c + '/vision_bundle.mjs', wasm: c + '/wasm' }));
+      say('Loading pose tracking…');
+      let vis = null, fs = null, err = null;
+      for (const b of bases) { try { vis = await timeout(import(b.js), 25000, 'download timed out'); fs = await vis.FilesetResolver.forVisionTasks(b.wasm); break } catch (e) { err = e; vis = null } }
+      if (!vis) throw new Error('Could not download the pose tracking files. Check your internet connection and try again. (' + (err && err.message || 'blocked') + ')');
+      say('Loading the pose model (first time can take a few seconds)…');
+      const models = []; if (await ok(MODEL)) models.push(MODEL); models.push(CLOUD_MODEL);
+      for (const m of models) for (const d of ['GPU', 'CPU']) {
+        try { const lm = await timeout(vis.PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: m, delegate: d }, runningMode: 'VIDEO', numPoses: 1 }), 45000, 'model timed out'); return { lm, conn: vis.PoseLandmarker.POSE_CONNECTIONS } } catch (e) { err = e }
+      }
+      throw new Error('Could not start the pose model. (' + (err && err.message || 'unknown') + ')');
+    }
+  };
+
+  /* ---------- Voice coach (on-device speech, can be muted) ---------- */
+  const Voice = {
+    on: true,
+    say(t, queue) { if (!this.on || !('speechSynthesis' in root)) return; try { const s = root.speechSynthesis; if (!queue) s.cancel(); const u = new SpeechSynthesisUtterance(t); u.rate = .95; s.speak(u) } catch (e) { } },
+    stop() { try { root.speechSynthesis && root.speechSynthesis.cancel() } catch (e) { } }
+  };
+
+  const camError = e => !e ? 'Unknown camera problem.'
+    : e.name === 'NotAllowedError' || e.name === 'SecurityError' ? 'Camera is blocked. Click the camera icon in the address bar, choose Allow, then press Try again.'
+    : e.name === 'NotFoundError' ? 'No camera was found on this device.'
+    : e.name === 'NotReadableError' ? 'Another app is using the camera. Close it, then press Try again.'
+    : (e.message || String(e));
+
+  // Works out WHY the camera is blocked, so the message names the real cause instead of a generic "blocked".
+  async function diagnose(e) {
+    const name = e && e.name || 'Error', msg = e && e.message || '';
+    let policy = null, perm = null, devices = null;
+    try { const pp = document.permissionsPolicy || document.featurePolicy; if (pp && pp.allowsFeature) policy = pp.allowsFeature('camera') } catch (x) { }
+    try { if (navigator.permissions && navigator.permissions.query) perm = (await navigator.permissions.query({ name: 'camera' })).state } catch (x) { }
+    try { if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput').length } catch (x) { }
+    let text;
+    if (!root.isSecureContext) text = 'This page is not secure (needs https). Open it from the https link, not a downloaded file.';
+    else if (policy === false) text = "The website itself is blocking the camera (a Permissions-Policy setting on the hosting). This is NOT your browser. Open the _headers file in the project, change camera=() to camera=(self), and deploy again.";
+    else if (name === 'NotFoundError' || devices === 0) text = 'No camera was found. Check that a camera is connected and not disabled in Device Manager.';
+    else if (name === 'NotReadableError') text = 'Another app is using the camera (Teams, Zoom, the Windows Camera app, another browser tab). Close it, then press Turn on camera.';
+    else if (perm === 'denied') text = 'This site is set to Block in the browser. Type edge://settings/content/camera in the address bar (or chrome://settings/content/camera), remove back2move.pages.dev from the Block list, then press Reload page.';
+    else if (perm === 'granted') text = 'The browser allows this site, so Windows itself is blocking the camera. Open Windows Settings > Privacy & security > Camera. Turn ON "Camera access", and turn ON "Let desktop apps access your camera". Then press Turn on camera.';
+    else text = 'The permission box was dismissed or did not appear. Press Turn on camera and click Allow when the browser asks.';
+    return { text, tech: name + (msg ? ': ' + msg : '') + ' | site policy allows camera: ' + policy + ' | browser permission: ' + perm + ' | cameras found: ' + devices };
+  }
+
+  async function openCamera() {
+    if (!root.isSecureContext) throw new Error('The camera needs a secure page. Open the app from its https link (not a downloaded file).');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser cannot open the camera.');
+    try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }) }
+    catch (e) { if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'NotFoundError')) throw e; return await navigator.mediaDevices.getUserMedia({ video: true, audio: false }) }
+  }
+
+  function injectCss() {
+    if (document.getElementById('coach-css')) return;
+    const s = document.createElement('style'); s.id = 'coach-css';
+    s.textContent = `
+#coach{position:fixed;inset:0;z-index:50;background:#05100e;color:#fff;overflow:hidden;font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#coach .cbox{position:absolute;overflow:hidden;background:#000}
+#coach .cbox.main{left:0;top:0;right:0;bottom:0;z-index:1;animation:cpop .45s ease}
+#coach .cbox.pip{top:calc(70px + env(safe-area-inset-top,0px));right:12px;width:min(30vw,170px);height:calc(min(30vw,170px)*1.33);border-radius:16px;border:2px solid #ffffffd9;box-shadow:0 6px 22px #000a;z-index:6;animation:cpop .45s ease}
+#coach .cbox.hide{display:none}
+@keyframes cpop{from{opacity:.2;transform:scale(.94)}to{opacity:1;transform:none}}
+#coach .avbg{background:radial-gradient(circle at 50% 38%,#17413a,#06120f 75%)}
+#coach .vfit{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scaleX(-1)}
+#coach .vfit video,#coach .vfit canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+#coach .camoff{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;color:#cfe3de;font-size:.85rem;background:#0b1513}
+#coach .ctop{position:absolute;left:0;right:0;top:0;z-index:8;display:flex;gap:10px;align-items:center;padding:calc(10px + env(safe-area-inset-top,0px)) 12px 14px;background:linear-gradient(#000c,transparent)}
+#coach .ttl{flex:1;min-width:0;display:flex;flex-direction:column}#coach .ttl b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#coach .ttl span{font-size:.8rem;color:#b5cbc6}
+#coach .cbtn{width:42px;height:42px;border-radius:50%;border:0;background:#ffffff26;color:#fff;font-size:1.1rem;cursor:pointer;padding:0}
+#coach .legend{position:absolute;left:12px;top:calc(62px + env(safe-area-inset-top,0px));z-index:8;display:flex;gap:10px;font-size:.78rem;background:#000a;padding:5px 10px;border-radius:99px}
+#coach .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+#coach .hud{position:absolute;left:14px;top:calc(100px + env(safe-area-inset-top,0px));z-index:5;pointer-events:none;display:none}
+#coach .hud #n{font-size:3.6rem;font-weight:800;line-height:1;text-shadow:0 2px 10px #000}
+#coach .hud .of{color:#cfe3de;text-shadow:0 1px 6px #000}
+#coach #pill{display:inline-block;margin-top:6px;padding:4px 12px;border-radius:99px;font-weight:700;background:#000a;border:2px solid #5eead4;color:#5eead4}
+#coach .big{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:9rem;font-weight:800;z-index:4;pointer-events:none;text-shadow:0 4px 24px #000}
+#coach .big.pulse{animation:cpop .5s ease}
+#coach .stack{position:absolute;left:0;right:0;bottom:calc(78px + env(safe-area-inset-bottom,0px));z-index:5;display:flex;flex-direction:column;gap:8px;padding:0 12px;max-height:58vh;overflow:auto}
+#coach .glass{background:#071311d9;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid #ffffff22;border-radius:16px;padding:12px 14px}
+#coach .banner{background:#7f1d1dee;border-radius:14px;padding:12px 14px;font-size:.92rem}
+#coach .capt{font-size:1.5rem;font-weight:700;text-align:center;margin:0 0 6px}
+#coach .steps{margin:0 0 8px;padding-left:20px;font-size:.88rem;color:#cfe3de}
+#coach .bar{height:5px;border-radius:9px;background:#ffffff30;overflow:hidden;margin-bottom:10px}#coach .bar i{display:block;height:100%;width:0;background:#2dd4bf}
+#coach .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#coach .chip{display:flex;align-items:center;gap:6px;font-size:.82rem;padding:4px 10px;border-radius:99px;background:#ffffff1a}
+#coach .chip i{width:10px;height:10px;border-radius:50%;background:#9aa5a2}#coach .chip.ok i{background:#22c55e}
+#coach .acts{position:absolute;left:0;right:0;bottom:0;z-index:7;display:flex;justify-content:space-between;gap:10px;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,#000c)}
+#coach button.pb{font:inherit;font-weight:700;border:0;border-radius:12px;padding:12px 18px;background:#2dd4bf;color:#04211d;cursor:pointer}
+#coach button.gb{font:inherit;border-radius:12px;padding:12px 18px;background:#ffffff1f;color:#fff;border:1px solid #ffffff40;cursor:pointer}
+#coach button.pain{font:inherit;font-weight:700;border:0;border-radius:99px;padding:14px 22px;background:#dc2626;color:#fff;cursor:pointer;box-shadow:0 4px 16px #0007}
+#coach .row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+#coach .sub{color:#b5cbc6;font-size:.85rem}
+`;
+    document.head.appendChild(s);
+  }
 
   function open(P) { // P: {id,name,reps,set,sets,steps,range,counting,view,practice,onDone}
-    const COUNTING = Object.assign({}, DEFAULT_COUNTING, P.counting || {}), SIDE_VIEW = P.view !== 'front';
+    injectCss();
+    const C = Object.assign({}, DEFAULT_COUNTING, P.counting || {}), hasAv = Avatar.has(P.id);
     const ov = document.createElement('div'); ov.id = 'coach';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:50;background:#0e1514;color:#e8f0ee;overflow:auto;-webkit-overflow-scrolling:touch';
-    ov.innerHTML = '<div class="cw"></div>'; document.body.appendChild(ov); const W = ov.firstChild;
-    const bar = document.createElement('div'); bar.style.cssText = 'position:sticky;top:0;z-index:70;display:flex;align-items:center;gap:10px;padding:10px 14px;background:#0e1514;border-bottom:1px solid #26342f';
-    bar.innerHTML = '<button id="closeb" style="font:inherit;border-radius:10px;padding:8px 14px;background:#26342f;color:#e8f0ee;border:0;cursor:pointer;font-weight:700">✕ Close</button><b style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(P.name) + '</b><span style="color:#9bb0ab;font-size:.9rem">Set ' + P.set + ' of ' + P.sets + '</span>';
-    ov.insertBefore(bar, W); bar.querySelector('#closeb').onclick = () => { if (run && run.reps > 0 && !finished && !confirm('Close without saving this set?')) return; close(null) };
-    W.style.cssText = 'max-width:640px;margin:0 auto;padding:14px';
-    let conn = null, stage = 'intro', demo = false, hidden = false, source = null, video = null, lm = null, raf = 0, t0 = 0, msg = '', av3 = null, lastPanel = '';
-    let setup = new Engine.SetupCheck({ signal: COUNTING.signal, req: COUNTING.req }), rc = null, run = null, finished = false;
-    const q = s => W.querySelector(s);
-    const btn = 'font:inherit;border:0;border-radius:10px;padding:12px 16px;background:#2dd4bf;color:#04211d;font-weight:700;cursor:pointer';
-    const ghost = 'font:inherit;border-radius:10px;padding:12px 16px;background:transparent;color:#e8f0ee;border:1px solid #26342f;cursor:pointer';
-    const card = 'background:#16201e;border:1px solid #26342f;border-radius:14px;padding:14px;margin-bottom:12px';
+    ov.innerHTML = `
+      <div class="cbox pip" id="camBox"><div class="vfit" id="vfit"><video id="v" playsinline muted autoplay></video><canvas id="ov"></canvas></div><div class="camoff" id="camoff">Starting camera…</div></div>
+      <div class="cbox main avbg" id="avBox"></div>
+      <div class="ctop"><button class="cbtn" data-act="close" aria-label="Close">✕</button><div class="ttl"><b>${esc(P.name)}</b><span>Set ${P.set} of ${P.sets} · target ${P.reps} reps</span></div><button class="cbtn" data-act="mute" id="mute" aria-label="Sound">🔊</button></div>
+      <div class="legend"><span><i style="background:${COL.good}"></i>Good</span><span><i style="background:${COL.improve}"></i>Improving</span><span><i style="background:${COL.bad}"></i>Fix</span></div>
+      <div class="hud" id="hud"><div id="n">0</div><div class="of">of ${P.reps}</div><span id="pill"></span></div>
+      <div class="big" id="big"></div>
+      <div class="stack"><div id="banner"></div><div id="info"></div></div>
+      <div class="acts"><button class="pain" data-act="pain">Pain – stop</button><button class="gb" data-act="stop">End set</button></div>`;
+    document.body.appendChild(ov);
+    const q = s => ov.querySelector(s), camBox = q('#camBox'), avBox = q('#avBox'), video = q('#v'), cv = q('#ov'), vfit = q('#vfit');
+    let stage = 'demo', finished = false, raf = 0, cd = 0, av3 = null, practice = false, manual = false, hidden = false;
+    let stream = null, camState = 'starting', camErr = '', tracker = null, trkState = 'loading', trkErr = '', trkMsg = '', t0 = 0;
+    let setup = new Engine.SetupCheck({ signal: C.signal, req: C.req }), okFrames = 0, rc = null, run = null;
+    let watch = false, camTech = '';
+    let lastPanel = '', lastBanner = '', lastKey = '', lastVT = -1, lastL = null, lastTs = 0, lastCap = '', lastWarn = 0, lastCur = null, demoStart = 0, demoDur = 8000, demoCycle = 4000;
 
-    function intro() {
-      if (av3) { av3.dispose(); av3 = null }
-      W.innerHTML = `<div style="${card}"><h2 style="margin:0 0 6px">${esc(P.name)}</h2><p style="color:#9bb0ab;margin:0">Set ${P.set} of ${P.sets} · target ${P.reps} reps</p>
-        <div id="av3" style="margin-top:10px"></div><p id="cap" style="text-align:center;color:#9bb0ab;min-height:1.4em;margin:6px 0"></p>
-        <ol>${(P.steps || []).map(s => `<li>${esc(s)}</li>`).join('')}</ol>
-        <div style="background:#14302b;border-radius:10px;padding:10px 12px;font-size:.9rem">Camera hint: put your phone about 2 metres away at about hip height, ${SIDE_VIEW ? 'side on' : 'facing you'}, with your whole body in view. Wear fitted clothing. Video stays on this phone and is never saved or sent.</div></div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="cam" style="${btn};flex:1 1 140px">Use my camera</button>${P.practice ? `<button id="prac" style="${ghost};flex:1 1 140px">Practice without camera</button>` : ''}</div>
-        <p id="st" style="color:#9bb0ab;font-size:.95rem">${esc(msg)}</p><button id="x" style="${ghost}">Back to my plan</button>`;
-      if (Avatar.has(P.id)) av3 = Avatar3D.mount(q('#av3'), P.id, { height: 220, onCaption: c => { const e = q('#cap'); if (e && e.textContent !== c) e.textContent = c } });
-      q('#cam').onclick = () => begin(false); if (q('#prac')) q('#prac').onclick = () => begin(true); q('#x').onclick = () => close(null);
+    /* ----- camera + tracker start in the background from the first second ----- */
+    async function startCamera() {
+      camState = 'starting'; camErr = ''; camTech = ''; q('#camoff').style.display = 'flex'; q('#camoff').textContent = 'Starting camera… tap Allow if asked';
+      if (!watch && navigator.permissions && navigator.permissions.query) { watch = true; navigator.permissions.query({ name: 'camera' }).then(p => { p.onchange = () => { if (p.state === 'granted' && camState === 'error' && !finished) startCamera() } }).catch(() => { }) }
+      try {
+        const s = await openCamera(); if (finished) { s.getTracks().forEach(t => t.stop()); return }
+        stream = s; video.srcObject = s; try { await video.play() } catch (e) { }
+        camState = 'ready'; q('#camoff').style.display = 'none';
+      } catch (e) { camState = 'error'; camErr = camError(e); q('#camoff').textContent = 'Camera off'; diagnose(e).then(d => { camErr = d.text; camTech = d.tech; lastBanner = '' }) }
     }
-    const say = m => { msg = m; const e = q('#st'); if (e) e.textContent = m };
-    async function begin(isDemo) {
-      demo = isDemo; msg = '';
-      if (!demo) {
-        const b = q('#cam'); if (b) b.disabled = true;
-        try {
-          if (!root.isSecureContext) throw new Error('The camera needs a secure page. Open the app from its https link (not a downloaded file).');
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser cannot open the camera.');
-          say('Waiting for camera permission… click Allow in the browser prompt.');
-          source = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-          const V = await Vision.get(say); lm = V.lm; conn = V.conn;
-        } catch (e) {
-          if (source) { source.getTracks().forEach(t => t.stop()); source = null }
-          msg = 'Could not start the camera: ' + camError(e) + ' You can still practise without the camera or count yourself.'; intro(); return;
-        }
-      }
-      if (av3) { av3.dispose(); av3 = null }
-      stage = 'setup'; setup = new Engine.SetupCheck({ signal: COUNTING.signal, req: COUNTING.req }); lastPanel = '';
-      W.innerHTML = `<div id="vbox" style="position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:3/4"><div style="position:absolute;inset:0;transform:scaleX(-1)"><video id="v" playsinline muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></video><canvas id="ov" style="position:absolute;inset:0;width:100%;height:100%"></canvas></div>
-        <div style="position:absolute;left:10px;top:10px;right:10px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none"><div><div id="n" style="font-size:3.4rem;font-weight:800;line-height:1;text-shadow:0 2px 8px #000">0</div><div style="color:#9bb0ab">of ${P.reps}</div></div><span id="pill" style="padding:4px 12px;border-radius:99px;font-weight:700;background:#0008;border:2px solid #9aa5a2"></span></div>
-        <canvas id="pip" width="200" height="200" style="position:absolute;right:10px;bottom:10px;width:30%;aspect-ratio:1;background:#0b100fcc;border-radius:10px"></canvas></div>
-        <div id="panel" style="${card};margin-top:12px"></div><button id="stop" style="${ghost}">Stop</button>
-        <button id="pain" style="position:fixed;right:14px;bottom:14px;background:#b91c1c;color:#fff;border:0;font:inherit;font-weight:700;padding:16px 22px;border-radius:99px;z-index:60">Pain – stop</button>`;
-      video = q('#v'); if (!demo) { video.srcObject = source; video.play() }
-      q('#stop').onclick = () => finish(false, true); q('#pain').onclick = () => finish(true, false);
-      loop();
+    function startTracker() {
+      trkState = 'loading'; trkErr = ''; trkMsg = 'Loading pose tracking…';
+      Vision.get(m => trkMsg = m).then(v => { tracker = v; trkState = 'ready' }).catch(e => { trkState = 'error'; trkErr = e && e.message || String(e) });
     }
-    function panel(h) { const p = q('#panel'); if (p && h !== lastPanel) { p.innerHTML = h; lastPanel = h; bind() } }
-    function bind() { const s = q('#go'); if (s) s.onclick = startCount; const h = q('#hide'); if (h) h.onchange = e => hidden = e.target.checked }
+    function enterPractice() { practice = true; manual = false; if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null } q('#camoff').style.display = 'none'; camState = 'ready'; lastKey = '' }
+
+    /* ----- screen layout: keeps the skeleton aligned with the video in both the big picture and the small tile ----- */
+    function layout() {
+      const box = camBox, W = box.clientWidth, H = box.clientHeight; if (!W || !H) return;
+      const vw = practice ? 360 : video.videoWidth, vh = practice ? 480 : video.videoHeight; if (!vw || !vh) return;
+      const key = W + 'x' + H + 'x' + vw + 'x' + vh + box.className; if (key === lastKey) return; lastKey = key;
+      const ar = vw / vh, cover = box.classList.contains('pip'), fitW = cover ? (W / H > ar) : (W / H <= ar);
+      const w = fitW ? W : H * ar, h = fitW ? W / ar : H; vfit.style.width = w + 'px'; vfit.style.height = h + 'px';
+      if (cv.width !== vw || cv.height !== vh) { cv.width = vw; cv.height = vh }
+    }
+    function mountAvatar3d() {
+      if (av3) { av3.dispose(); av3 = null }
+      avBox.innerHTML = '<div id="av3" style="position:absolute;inset:0"></div>';
+      av3 = Avatar3D.mount(q('#av3'), P.id, { height: avBox.clientHeight || innerHeight, onCaption: onCaption });
+    }
+    function onCaption(c) {
+      if (c === lastCap) return; lastCap = c; const e = q('#dcap'); if (e) e.textContent = c;
+      if (stage === 'demo') { const dt = performance.now() - demoStart; if (dt > 2500 && dt < demoCycle + 2500) Voice.say(c) }
+    }
+    function onResize() { lastKey = ''; if (stage === 'demo' && hasAv) { clearTimeout(onResize.t); onResize.t = setTimeout(() => { if (stage === 'demo') mountAvatar3d() }, 250) } }
+    addEventListener('resize', onResize);
+
+    /* ----- stage 1: guide avatar big, camera small ----- */
+    function startDemo() {
+      stage = 'demo'; avBox.className = 'cbox main avbg'; camBox.className = 'cbox pip'; lastKey = '';
+      const d = Avatar.defs[P.id]; demoCycle = d.ms.reduce((a, b) => a + b, 0); demoDur = Math.min(Math.max(demoCycle * 2, 7000), 20000);
+      demoStart = performance.now(); mountAvatar3d();
+      panel(`<div class="glass"><p class="capt" id="dcap">${esc(lastCap)}</p><ol class="steps">${(P.steps || []).map(s => `<li>${esc(s)}</li>`).join('')}</ol><div class="bar"><i id="dprog"></i></div><div class="row2"><button class="pb" data-act="skip" style="flex:1">Skip demo ▶</button></div><p class="sub" style="margin:8px 0 0">Your camera is starting in the small window. Drag the figure to turn it.</p></div>`);
+      Voice.say("Let's look at " + P.name + '. Watch the figure.');
+    }
+    function endDemo() {
+      if (stage !== 'demo') return;
+      if (av3) { av3.dispose(); av3 = null } Voice.stop();
+      stage = 'setup'; goCall();
+      Voice.say('Now step back so the camera can see your whole body. I will start when you are ready.');
+    }
+    /* ----- stage 2: camera big (like a video call), avatar small ----- */
+    function goCall() {
+      camBox.className = 'cbox main'; lastKey = '';
+      if (hasAv) { avBox.className = 'cbox pip avbg'; avBox.innerHTML = '<canvas id="avpip" width="240" height="240" style="position:absolute;left:0;top:50%;transform:translateY(-50%);width:100%;aspect-ratio:1"></canvas>' } else avBox.className = 'cbox hide';
+      setup = new Engine.SetupCheck({ signal: C.signal, req: C.req }); okFrames = 0; lastPanel = '';
+    }
+    function panel(h) { const p = q('#info'); if (p && h !== lastPanel) { p.innerHTML = h; lastPanel = h } }
+    function setBanner() {
+      let h = '';
+      if (!practice && camState === 'error') h = `<div class="banner"><b>Camera did not open.</b><br>${esc(camErr)}${camTech ? `<div class="sub" style="margin-top:6px;font-size:.72rem;word-break:break-word">${esc(camTech)}</div>` : ''}<div class="row2"><button class="pb" data-act="retrycam">Turn on camera</button><button class="gb" data-act="reload">Reload page</button>${P.practice ? '<button class="gb" data-act="practice">Practice without camera</button>' : ''}</div></div>`;
+      if (h !== lastBanner) { q('#banner').innerHTML = h; lastBanner = h }
+    }
+
+    /* ----- pose, brightness, skeleton ----- */
     function demoLandmarks(t) {
       const p = Avatar.poseAt(P.id, t), a = []; for (let i = 0; i < 33; i++) a.push({ x: .5, y: .5, visibility: .05 }); if (!p) return a; const v = hidden ? .2 : .99;
       [['sh', 11, 12], ['el', 13, 14], ['wr', 15, 16], ['hip', 23, 24], ['kn', 25, 26], ['an', 27, 28]].forEach(([n, l, r]) => { const q2 = { x: p.joints[n][0] / 100, y: p.joints[n][1] / 100, visibility: v }; a[l] = q2; a[r] = q2 }); return a;
     }
     function brightness() { const c = brightness.c || (brightness.c = document.createElement('canvas')); c.width = c.height = 16; const x = c.getContext('2d', { willReadFrequently: true }); try { x.drawImage(video, 0, 0, 16, 16); const d = x.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2]; return s / 256 } catch (e) { return null } }
-    function landmarks(t) { if (demo) return demoLandmarks(stage === 'run' ? t - t0 : 0); if (!video || video.readyState < 2 || !lm) return null; const r = lm.detectForVideo(video, t); return r && r.landmarks && r.landmarks[0] || null }
-    function loop() {
-      if (finished) return; raf = requestAnimationFrame(loop); const t = performance.now(), L = landmarks(t), ov = q('#ov'); if (!ov) return;
-      if (!demo && video.videoWidth) { ov.width = video.videoWidth; ov.height = video.videoHeight; q('#vbox').style.aspectRatio = video.videoWidth + '/' + video.videoHeight } else { ov.width = 360; ov.height = 480 }
-      if (stage === 'setup') {
-        const st = setup.push(L, demo ? 150 : brightness());
-        panel(`<h2 style="margin:0 0 6px">Quick setup check</h2>${st.items.map(i => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><span style="width:14px;height:14px;border-radius:50%;background:${i.pass ? '#4ade80' : '#9aa5a2'}"></span>${i.label}</div>`).join('')}
-          <p style="color:#9bb0ab;font-size:.9rem">${st.noiseFloor != null ? 'Movement noise measured on this phone: ' + st.noiseFloor.toFixed(1) + '°' : 'Measuring…'}</p>
-          ${demo ? `<label style="color:#9bb0ab;font-size:.9rem"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label><br>` : ''}${st.ok ? '' : '<p style="color:#9bb0ab;font-size:.9rem">Counting needs these joints visible. If you cannot fit them in view you can still start; the coach will show grey when it cannot see you.</p>'}<button id="go" style="${btn}">${st.ok ? 'Start' : 'Start anyway'}</button>`);
-        skeleton(L, 'cant_see');
-      } else if (stage === 'count') skeleton(L, 'cant_see'); else if (stage === 'run') tick(L, t);
-      const pip = q('#pip'); if (pip) { if (Avatar.has(P.id)) Avatar.draw(pip.getContext('2d'), P.id, t, '#2dd4bf'); else pip.style.display = 'none' }
-    }
-    function startCount() { stage = 'count'; let n = 3; panel(`<div style="font-size:5rem;font-weight:800;text-align:center">3</div>`); const iv = setInterval(() => { n--; if (n <= 0) { clearInterval(iv); startRun() } else panel(`<div style="font-size:5rem;font-weight:800;text-align:center">${n}</div>`) }, 1000) }
-    function startRun() {
-      rc = new Engine.RepCounter(COUNTING); const now = performance.now(); run = { reps: 0, inRange: 0, adjust: 0, cantMs: 0, lastT: now, startT: now, repBad: false, last: null, flash: 0 }; t0 = now; stage = 'run';
-      panel(`<p style="color:#9bb0ab;margin:0">Move at your own pace. Press Pain at any time to stop.</p>${demo ? `<label style="color:#9bb0ab;font-size:.9rem"><input type="checkbox" id="hide"> Pretend I'm out of view</label>` : ''}`);
-    }
-    function tick(L, t) {
-      const r = Engine.read(L, COUNTING.signal, COUNTING.req), dt = t - run.lastT; run.lastT = t; if (!r.ok) { run.cantMs += dt; run.repBad = true }
-      const ev = rc.update(r.value, r.ok, t);
-      if (ev) { run.reps = ev.n; const fs = Engine.repFormState(ev.extreme, !run.repBad, P.range); run.repBad = false; if (fs === 'in_range') run.inRange++; else if (fs === 'adjust') run.adjust++; if (fs) { run.last = fs; run.flash = t + 1500 } }
-      const shown = !r.ok ? 'cant_see' : (P.range && t < run.flash ? run.last : null);
-      q('#n').textContent = run.reps; const pill = q('#pill'), col = { in_range: '#4ade80', adjust: '#f87171', cant_see: '#9aa5a2' }[shown] || '#2dd4bf';
-      pill.style.borderColor = col; pill.style.color = col; pill.textContent = shown ? LABEL[shown] : (P.range ? '' : 'Counting only'); skeleton(L, shown);
-      if (run.reps >= P.reps) finish(false, false);
+    function landmarks(t) {
+      if (practice) return demoLandmarks(stage === 'run' ? t - t0 : 0);
+      if (!tracker || camState !== 'ready' || video.readyState < 2) return null;
+      if (video.currentTime === lastVT) return lastL; lastVT = video.currentTime;
+      try { const ts = Math.max(t, lastTs + 1); lastTs = ts; const r = tracker.lm.detectForVideo(video, ts); lastL = r && r.landmarks && r.landmarks[0] || null } catch (e) { lastL = null }
+      return lastL;
     }
     function skeleton(L, state) {
-      const ov = q('#ov'); if (!ov) return; const x = ov.getContext('2d'); x.clearRect(0, 0, ov.width, ov.height); if (!L) return;
-      if (!demo && conn) { x.lineWidth = 3; x.strokeStyle = 'rgba(143,255,68,.75)'; conn.forEach(({ start, end }) => { if ((L[start].visibility || 0) < .5 || (L[end].visibility || 0) < .5) return; x.beginPath(); x.moveTo(L[start].x * ov.width, L[start].y * ov.height); x.lineTo(L[end].x * ov.width, L[end].y * ov.height); x.stroke() }) }
-      const col = { in_range: '#4ade80', adjust: '#f87171', cant_see: '#9aa5a2' }[state] || '#2dd4bf'; x.strokeStyle = x.fillStyle = col; x.lineWidth = 4;
-      const sd = Engine.pickSide(L, COUNTING.req).side; if (!sd) return; const pts = COUNTING.req.map(k => L[Engine.LM[sd][k]]);
-      x.beginPath(); pts.forEach((p, i) => { const X = p.x * ov.width, Y = p.y * ov.height; i ? x.lineTo(X, Y) : x.moveTo(X, Y) }); x.stroke(); pts.forEach(p => { x.beginPath(); x.arc(p.x * ov.width, p.y * ov.height, 6, 0, 7); x.fill() });
+      const x = cv.getContext('2d'); x.clearRect(0, 0, cv.width, cv.height); if (!L) return;
+      const col = COL[state] || COL.idle, S = cv.height / 480; x.lineCap = 'round'; x.strokeStyle = x.fillStyle = col; x.shadowColor = '#000'; x.shadowBlur = 6;
+      if (!practice && tracker && tracker.conn) {
+        x.lineWidth = Math.max(4, 5 * S);
+        tracker.conn.forEach(({ start, end }) => { const a = L[start], b = L[end]; if (!a || !b || (a.visibility || 0) < .5 || (b.visibility || 0) < .5) return; x.beginPath(); x.moveTo(a.x * cv.width, a.y * cv.height); x.lineTo(b.x * cv.width, b.y * cv.height); x.stroke() });
+        L.forEach(p => { if ((p.visibility || 0) < .5) return; x.beginPath(); x.arc(p.x * cv.width, p.y * cv.height, Math.max(4, 5 * S), 0, 7); x.fill() });
+      } else {
+        const sd = Engine.pickSide(L, C.req).side; if (!sd) return; const pts = C.req.map(k => L[Engine.LM[sd][k]]); x.lineWidth = 6;
+        x.beginPath(); pts.forEach((p, i) => { const X = p.x * cv.width, Y = p.y * cv.height; i ? x.lineTo(X, Y) : x.moveTo(X, Y) }); x.stroke(); pts.forEach(p => { x.beginPath(); x.arc(p.x * cv.width, p.y * cv.height, 7, 0, 7); x.fill() });
+      }
+      x.shadowBlur = 0;
     }
+
+    /* ----- form grading: green = good, yellow = improving, red = wrong. Uses the physio range if set, else movement depth ----- */
+    function target() {
+      const restHigh = !rc || rc.start !== 'down', R = P.range;
+      if (R && R.min != null && R.max != null) { const tol = R.tolerance || 0; return { lo: R.min + tol, hi: R.max - tol, B: tol + 15, restHigh } }
+      return restHigh ? { lo: -1e3, hi: C.down - 10, B: 20, restHigh } : { lo: C.up + 10, hi: 1e3, B: 20, restHigh };
+    }
+    function grade(v) { // for a finished rep
+      if (v == null) return 'cant_see'; const T = target(); if (v >= T.lo && v <= T.hi) return 'good';
+      const d = v < T.lo ? T.lo - v : v - T.hi; return d <= T.B ? 'improve' : 'bad';
+    }
+    function live(v) { // while moving: null = no opinion yet
+      const T = target(); if (v >= T.lo && v <= T.hi) return 'good';
+      const below = v < T.lo, d = below ? T.lo - v : v - T.hi, approach = T.restHigh ? !below : below;
+      return d <= T.B ? 'improve' : (approach ? null : 'bad');
+    }
+
+    /* ----- countdown + run ----- */
+    function startCount() {
+      if (stage !== 'setup') return; stage = 'count'; let n = 3; const big = q('#big');
+      const show = v => { big.textContent = v; big.classList.remove('pulse'); void big.offsetWidth; big.classList.add('pulse') };
+      panel(`<div class="glass sub" style="text-align:center">Get ready…</div>`); show(n); Voice.say('Get ready. 3');
+      cd = setInterval(() => { n--; if (n <= 0) { clearInterval(cd); show('Go!'); Voice.say('Go'); setTimeout(() => big.textContent = '', 800); startRun() } else { show(n); Voice.say(String(n)) } }, 1000);
+    }
+    function startRun() {
+      rc = new Engine.RepCounter(C); const now = performance.now(); t0 = now; stage = 'run';
+      run = { reps: 0, good: 0, improve: 0, bad: 0, cantMs: 0, lastT: now, startT: now, repBad: false, last: null, min: null, max: null };
+      q('#hud').style.display = 'block'; lastPanel = '';
+    }
+    function runPanel(cur) {
+      const hint = manual ? 'Do the exercise and tap the button for each rep you complete.' : (cur === 'idle' ? 'Move at your own pace. Press Pain at any time to stop.' : HINT[cur]);
+      panel(`<div class="glass"><p style="margin:0;font-weight:600">${esc(hint)}</p>${manual ? '<div class="row2"><button class="pb" data-act="plus" style="flex:1;font-size:1.2rem;padding:16px">+1 rep</button></div>' : `<p class="sub" style="margin:6px 0 0">${P.range ? "Colours follow the range your physiotherapist set." : 'Colours show how fully you complete the movement (no range set yet).'}</p>`}${practice ? `<label class="sub" style="display:block;margin-top:6px"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label>` : ''}</div>`);
+    }
+    function runTick(L, t) {
+      if (manual) { skeleton(null); runPanel('idle'); return }
+      const r = Engine.read(L, C.signal, C.req), dt = t - run.lastT; run.lastT = t; if (!r.ok) { run.cantMs += dt; run.repBad = true }
+      const ev = rc.update(r.value, r.ok, t), v = rc.s;
+      if (r.ok && v != null) { run.min = run.min == null ? v : Math.min(run.min, v); run.max = run.max == null ? v : Math.max(run.max, v) }
+      if (ev) {
+        run.reps = ev.n; const ext = target().restHigh ? run.min : run.max, g = run.repBad ? 'cant_see' : grade(ext);
+        if (g === 'good') run.good++; else if (g === 'improve') run.improve++; else if (g === 'bad') run.bad++;
+        run.last = g; run.min = run.max = null; run.repBad = false; Voice.say(ev.n + '. ' + SAY[g]);
+      }
+      const lv = r.ok && v != null ? live(v) : null, cur = !r.ok ? 'cant_see' : (lv || run.last || 'idle');
+      if (cur !== lastCur) { if ((cur === 'cant_see' || cur === 'bad') && t - lastWarn > 6000) { lastWarn = t; if (cur === 'cant_see') Voice.say(HINT.cant_see, true) } lastCur = cur; runPanel(cur) }
+      q('#n').textContent = run.reps; const pill = q('#pill'), c = COL[cur] || COL.idle; pill.style.borderColor = pill.style.color = c; pill.textContent = LABEL[cur] || 'Ready';
+      skeleton(L, cur);
+      if (run.reps >= P.reps) finish(false, false);
+    }
+    function setupTick(L) {
+      const needCam = !practice && camState !== 'ready';
+      if (needCam) { panel(`<div class="glass sub">${camState === 'error' ? 'Waiting for the camera. See the message above.' : 'Starting camera… tap Allow if your browser asks.'}</div>`); return }
+      if (!practice && !tracker) {
+        if (trkState === 'error') panel(`<div class="glass"><b>Pose tracking could not load.</b><p class="sub">${esc(trkErr)}</p><div class="row2"><button class="pb" data-act="retrytrk">Try again</button><button class="gb" data-act="manual">Count reps myself</button></div></div>`);
+        else panel(`<div class="glass"><p style="margin:0">${esc(trkMsg)}</p><p class="sub" style="margin:4px 0 0">Your camera is already on. Tracking starts when this finishes.</p><div class="row2"><button class="gb" data-act="manual">Count reps myself instead</button></div></div>`);
+        return;
+      }
+      const st = setup.push(L, practice ? 150 : brightness()); skeleton(L, 'idle');
+      panel(`<div class="glass"><p style="margin:0;font-weight:600">${st.ok ? 'Looking good. Starting…' : (SIDE_HINT(st))}</p><div class="chips">${st.items.map(i => `<span class="chip ${i.pass ? 'ok' : ''}"><i></i>${i.label}</span>`).join('')}</div>${practice ? `<label class="sub"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label>` : ''}<div class="row2"><button class="pb" data-act="startnow" style="flex:1">${st.ok ? 'Start now' : 'Start anyway'}</button></div></div>`);
+      okFrames = st.ok ? okFrames + 1 : 0; if (okFrames >= 10) startCount();
+      if (!st.ok && performance.now() - lastWarn > 9000 && stage === 'setup' && !st.items[1].pass) { lastWarn = performance.now(); Voice.say('Step back so I can see your whole body.', true) }
+    }
+    const SIDE_HINT = st => !st.items[1].pass ? 'Step back so your whole body fits in the picture. Stand side-on, about 2 metres away.' : !st.items[2].pass ? 'Add a little more light.' : !st.items[3].pass ? 'Hold still for a moment.' : 'Get in position.';
+
+    function loop() {
+      if (finished) return; raf = requestAnimationFrame(loop); const t = performance.now();
+      layout(); setBanner();
+      if (stage === 'demo') {
+        const f = Math.min(1, (t - demoStart) / demoDur), p = q('#dprog'); if (p) p.style.width = (f * 100) + '%'; if (f >= 1) endDemo();
+        if (camState === 'ready' || practice) skeleton(null);
+      } else {
+        const pip = q('#avpip'); if (pip && hasAv) Avatar.draw(pip.getContext('2d'), P.id, t, '#2dd4bf');
+        const L = landmarks(t);
+        if (stage === 'setup') setupTick(L); else if (stage === 'count') skeleton(L, 'idle'); else if (stage === 'run') runTick(L, t);
+      }
+    }
+
     function finish(pain, stopped) {
-      if (finished) return; finished = true; cancelAnimationFrame(raf); if (source) source.getTracks().forEach(t => t.stop());
-      const res = { item: P.item, set: P.set, reps_done: run ? run.reps : 0, in_range_reps: run ? run.inRange : 0, adjust_reps: run ? run.adjust : 0, cant_see_seconds: run ? Math.round(run.cantMs / 1000) : 0,
-        set_seconds: run ? Math.round((performance.now() - run.startT) / 1000) : 0, completed: !pain && !stopped && !!run && run.reps >= P.reps, pain: !!pain, stopped: !!stopped, mode: demo ? 'practice' : 'camera' };
-      if (demo && !pain) { W.innerHTML = `<div style="${card}"><h2 style="margin:0 0 6px">Practice finished</h2><p>You counted ${res.reps_done} reps. Practice is not saved.</p><button id="ok" style="${btn}">Back to my plan</button></div>`; q('#ok').onclick = () => close(null); const pb = document.getElementById('pain'); if (pb) pb.remove(); return }
+      if (finished) return; clearInterval(cd); cancelAnimationFrame(raf);
+      const res = { item: P.item, set: P.set, reps_done: run ? run.reps : 0, in_range_reps: run ? run.good : 0, adjust_reps: run ? run.improve + run.bad : 0, improve_reps: run ? run.improve : 0, bad_reps: run ? run.bad : 0,
+        cant_see_seconds: run ? Math.round(run.cantMs / 1000) : 0, set_seconds: run ? Math.round((performance.now() - run.startT) / 1000) : 0,
+        completed: !pain && !stopped && !!run && run.reps >= P.reps, pain: !!pain, stopped: !!stopped, mode: practice ? 'practice' : manual ? 'manual' : 'camera' };
+      if (pain || stopped) Voice.stop(); else if (res.completed) Voice.say('Set complete. Well done.');
+      if (practice && !pain) { finished = true; if (av3) { av3.dispose(); av3 = null } ov.innerHTML = `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px"><div class="glass" style="max-width:420px"><h2 style="margin:0 0 6px">Practice finished</h2><p>You counted ${res.reps_done} reps. Practice is not saved.</p><button class="pb" id="pok">Back to my plan</button></div></div>`; ov.querySelector('#pok').onclick = () => close(null); return }
       close(res);
     }
-    function close(res) { finished = true; cancelAnimationFrame(raf); if (av3) av3.dispose(); if (source) source.getTracks().forEach(t => t.stop()); ov.remove(); const pb = document.getElementById('pain'); if (pb) pb.remove(); P.onDone && P.onDone(res) }
-    intro();
+    function close(res) {
+      finished = true; clearInterval(cd); cancelAnimationFrame(raf); removeEventListener('resize', onResize); if (res === null) Voice.stop();
+      if (av3) { try { av3.dispose() } catch (e) { } } if (stream) stream.getTracks().forEach(t => t.stop()); ov.remove(); P.onDone && P.onDone(res);
+    }
+
+    ov.addEventListener('click', e => {
+      const a = e.target.closest('[data-act]'); if (!a) return; const k = a.dataset.act;
+      if (k === 'close') { if (run && run.reps > 0 && !finished && !confirm('Close without saving this set?')) return; close(null) }
+      else if (k === 'mute') { Voice.on = !Voice.on; a.textContent = Voice.on ? '🔊' : '🔇'; if (!Voice.on) Voice.stop() }
+      else if (k === 'skip') endDemo();
+      else if (k === 'pain') finish(true, false);
+      else if (k === 'stop') finish(false, true);
+      else if (k === 'startnow') { if (stage === 'setup') startCount() }
+      else if (k === 'retrycam') startCamera();
+      else if (k === 'reload') location.reload();
+      else if (k === 'retrytrk') { startTracker() }
+      else if (k === 'practice') enterPractice();
+      else if (k === 'manual') { manual = true; if (stage === 'setup') startCount() }
+      else if (k === 'plus') { if (run && stage === 'run') { run.reps++; q('#n').textContent = run.reps; Voice.say(String(run.reps)); if (run.reps >= P.reps) finish(false, false) } }
+    });
+    ov.addEventListener('change', e => { if (e.target.id === 'hide') hidden = e.target.checked });
+    video.addEventListener('loadedmetadata', () => { lastKey = '' }); video.addEventListener('resize', () => { lastKey = '' });
+
+    startCamera(); startTracker(); loop();
+    if (hasAv) startDemo(); else { stage = 'setup'; goCall() }
   }
+
+  /* ---------- Camera lab (owner testing): same loader and engine as the coach ---------- */
   function lab(list) { // in-app camera lab: same loader and engine as the coach, whole-body skeleton, live angle
     const ov = document.createElement('div'); ov.style.cssText = 'position:fixed;inset:0;z-index:50;background:#0e1514;color:#e8f0ee;overflow:auto';
     const b = 'font:inherit;border:0;border-radius:10px;padding:10px 14px;background:#2dd4bf;color:#04211d;font-weight:700;cursor:pointer';
@@ -408,7 +635,6 @@ footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:
   }
   root.Coach = { open, lab };
 })(window);
-
 </script>
 <script>
 "use strict";
@@ -466,6 +692,7 @@ function render(){
  const v={home:home,physio:physio,add:addPatient,build:build,detail:detail,patient:patientApp}[S.view]||home;
  $("#app").innerHTML=v();
  mount3d();
+ if(S.auto&&S.view==="patient"&&S.flow==="session"){S.auto=false;autoStart()}
 }
 function go(v,x){S.view=v;if(x!==undefined)S.sel=x;render();scrollTo(0,0)}
 function goBack(){const v=S.view;
@@ -598,7 +825,7 @@ function redflag(){return `<div class="card"><h2>Quick check</h2><p class="mute"
 function checkFlags(){if(RED_FLAGS.some((_,i)=>!S.flags[i])){alert("Please answer every question.");return}
  if(Object.values(S.flags).includes("y")){$("#app").innerHTML=`<div class="card"><h2>Please contact your physiotherapist</h2><p>Today's session is paused. Please speak to your physiotherapist before exercising.</p><button onclick="S.flow='home';render()">Back</button></div>`;return}
  const d=db();const plan=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");
- const s={id:uid(),plan_id:plan.id,started_at:new Date().toISOString(),ended_at:null};d.sessions.push(s);save(d);S.session=s.id;S.idx=0;S.set=1;S.reps="";S.flow="session";render()}
+ const s={id:uid(),plan_id:plan.id,started_at:new Date().toISOString(),ended_at:null};d.sessions.push(s);save(d);S.session=s.id;S.idx=0;S.set=1;S.reps="";S.flow="session";S.auto=true;render()}
 function sessionView(plan,p){
  const d=db();const items=d.items.filter(i=>i.plan_id===plan.id);const it=items[S.idx];
  if(!it){const s=d.sessions.find(x=>x.id===S.session);if(s&&!s.ended_at){s.ended_at=new Date().toISOString();save(d)}
@@ -608,7 +835,7 @@ function sessionView(plan,p){
  <div class="card"><h2>${esc(e.name)}</h2><p class="mute">Set ${S.set} of ${it.sets} · target ${it.reps} reps</p>
  ${Avatar.has(e.id)?`<div id="av3"></div><p id="cap" class="mute" style="text-align:center;min-height:1.4em">Drag to turn the figure</p>`:""}
  <ol>${e.steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>
- ${e.mode==="scored"?`<button onclick="launchCoach('${it.id}')">Use camera coach</button><p class="mute">The camera runs on your phone only. No video is saved or sent.</p><h3>Or count yourself</h3>`:`<div class="notice">Follow the demonstration and count your own reps.</div>`}
+ ${e.mode==="scored"?`<button onclick="launchCoach('${it.id}')">▶ Start video session</button><p class="mute">Works like a video call: the guide shows the exercise, then your camera takes over and gives live feedback. No video is saved or sent.</p><h3>Or count yourself</h3>`:`<div class="notice">Follow the demonstration and count your own reps.</div>`}
  <label>Reps you completed</label><input id="reps" type="number" min="0" value="${it.reps}">
  <div class="row" style="margin-top:12px"><button class="${e.mode==="scored"?"ghost":""}" onclick="doneSet('${it.id}',false)">Set done</button><button class="ghost" onclick="doneSet('${it.id}',true)">Skip set</button></div></div>
  <div class="row" style="margin-bottom:70px"><button class="ghost" onclick="prevEx()" ${S.idx?"":"disabled"}>← Previous exercise</button><button class="ghost" onclick="skipEx()">Skip exercise →</button><button class="ghost" onclick="exitSession()">Exit session</button></div><button class="pain" onclick="painStop('${it.id}')">Pain – stop</button>`}
@@ -616,6 +843,7 @@ let av3=null;
 function mount3d(){if(av3){av3.dispose();av3=null}const box=document.getElementById("av3");if(!box||S.view!=="patient"||S.flow!=="session")return;
  const d=db();const pl=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");const it=pl&&d.items.filter(i=>i.plan_id===pl.id)[S.idx];if(!it)return;
  av3=Avatar3D.mount(box,it.exercise_id,{height:240,onCaption:c=>{const e=document.getElementById("cap");if(e&&e.textContent!==c)e.textContent=c}})}
+function autoStart(){const d=db();const pl=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");const it=pl&&d.items.filter(i=>i.plan_id===pl.id)[S.idx];if(!it)return;const e=exById(it.exercise_id);if(e&&e.mode==="scored")setTimeout(()=>launchCoach(it.id),80)}
 function launchCoach(itemId){const d=db();const it=d.items.find(i=>i.id===itemId);const e=exById(it.exercise_id);
  if(av3){av3.dispose();av3=null}
  const range=(it.form_min!=null&&it.form_max!=null)?{min:it.form_min,max:it.form_max,tolerance:it.form_tol||0}:null;
@@ -628,7 +856,7 @@ function doneSet(itemId,skip){recordSet(itemId,{reps:skip?0:+($("#reps").value||
 function recordSet(itemId,o){const d=db();const items=d.items.filter(i=>i.plan_id===d.sessions.find(s=>s.id===S.session).plan_id);const it=items[S.idx];
  d.results.push({id:uid(),session_id:S.session,plan_item_id:itemId,sets_index:S.set,reps_done:o.reps,completed:o.completed,skipped:!!o.skipped,
   in_range_reps:o.in_range||0,adjust_reps:o.adjust||0,cant_see_seconds:o.cant||0,set_seconds:o.secs||0,source:o.source||"manual"});save(d);
- if(o.completed||o.skipped){if(S.set>=it.sets){S.idx++;S.set=1}else S.set++}render()}
+ if(o.completed||o.skipped){if(S.set>=it.sets){S.idx++;S.set=1}else S.set++}if(o.completed&&!o.skipped)S.auto=true;render()}
 function painStop(itemId){const d=db();d.pain.push({id:uid(),session_id:S.session,plan_item_id:itemId,occurred_at:new Date().toISOString()});save(d);
  $("#app").innerHTML=`<div class="card"><h2>Stop and rest</h2><p>Please rest now and contact your physiotherapist. Your physiotherapist has been notified.</p><button onclick="S.flow='home';render()">Back to plan</button></div>`}
 function settings(p){return `<div class="card"><h3>Settings</h3><div class="row"><button class="ghost" onclick="withdraw('${p.id}')">Withdraw consent</button><button class="danger" onclick="delData('${p.id}')">Delete my data</button></div></div>`}
