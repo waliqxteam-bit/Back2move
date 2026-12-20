@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Back2Move</title>
 <meta name="theme-color" content="#0f766e">
-<link rel="manifest" href="manifest.json">
 <style>
 :root{--bg:#f6f8f7;--card:#fff;--ink:#12201d;--mute:#5b6b67;--line:#dbe4e1;--brand:#0f766e;--brand-ink:#fff;--warn:#b45309;--danger:#b91c1c;--ok:#15803d;--soft:#e6f2ef}
 @media(prefers-color-scheme:dark){:root{--bg:#0e1514;--card:#16201e;--ink:#e8f0ee;--mute:#9bb0ab;--line:#26342f;--brand:#2dd4bf;--brand-ink:#04211d;--warn:#f59e0b;--danger:#f87171;--ok:#4ade80;--soft:#14302b}}
@@ -35,13 +34,382 @@ footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:
 <header><h1>Back2Move</h1><span class="tag" id="mode"></span><span id="hdr"></span></header>
 <main id="app"></main>
 <footer id="foot"></footer>
-<script src="vendor/three/three.min.js"></script>
-<script src="vendor/three/OrbitControls.js"></script>
-<script src="engine.js"></script>
-<script src="avatar.js"></script>
-<script src="avatar3d.js"></script>
-<script src="coach.js"></script>
-<script src="config.js" onerror="window.PHYSIO_CONFIG={}"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>window.PHYSIO_CONFIG={SUPABASE_URL:"",SUPABASE_ANON_KEY:""};</script>
+<script>
+/* engine.js - Part B. Pure logic: angles, visibility gating, setup check, rep state machine, form state.
+   On-device only. Never scores a frame with low landmark visibility: unsure = grey. */
+(function (root) {
+  const LM = { L: { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27 }, R: { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28 } };
+  const VIS_MIN = 0.6;      // landmark visibility needed to use a frame
+  const EDGE = 0.02;        // landmarks must be inside the frame by this margin
+
+  function angle(a, b, c) { // degrees at b, from 2D points {x,y}
+    const v1 = { x: a.x - b.x, y: a.y - b.y }, v2 = { x: c.x - b.x, y: c.y - b.y };
+    const d = v1.x * v2.x + v1.y * v2.y, m = Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y);
+    if (!m) return NaN;
+    return Math.acos(Math.max(-1, Math.min(1, d / m))) * 180 / Math.PI;
+  }
+  const vis = p => (p && (p.visibility === undefined ? 1 : p.visibility)) || 0;
+  const inFrame = p => p && p.x > EDGE && p.x < 1 - EDGE && p.y > EDGE && p.y < 1 - EDGE;
+
+  // Choose the body side the camera sees best (side view). req = ['sh','hip','kn','an']
+  function pickSide(lms, req) {
+    let best = null, bestScore = -1;
+    for (const s of ['L', 'R']) {
+      const score = Math.min(...req.map(k => vis(lms[LM[s][k]])));
+      if (score > bestScore) { bestScore = score; best = s; }
+    }
+    return { side: best, minVis: bestScore };
+  }
+
+  // Frame reading: returns {ok, reason, value, side}
+  function read(lms, signal, req) {
+    if (!lms || lms.length < 29) return { ok: false, reason: 'no_body' };
+    const { side, minVis } = pickSide(lms, req);
+    if (minVis < VIS_MIN) return { ok: false, reason: 'low_visibility', side };
+    const pts = {}; req.forEach(k => pts[k] = lms[LM[side][k]]);
+    if (!req.every(k => inFrame(pts[k]))) return { ok: false, reason: 'out_of_frame', side };
+    let value = NaN;
+    if (Array.isArray(signal)) value = angle(pts[signal[0]], pts[signal[1]], pts[signal[2]]); // any 3 joints, angle at the middle one
+    else if (signal === 'knee_angle') value = angle(pts.hip, pts.kn, pts.an);
+    else if (signal === 'hip_angle') value = angle(pts.sh, pts.hip, pts.kn);
+    if (!isFinite(value)) return { ok: false, reason: 'bad_geometry', side };
+    return { ok: true, value, side };
+  }
+
+  // Setup check v1: required landmarks visible, framing, light, stillness with a measured noise floor.
+  class SetupCheck {
+    constructor(opts) { this.o = Object.assign({ signal: 'knee_angle', req: ['sh', 'hip', 'kn', 'an'], window: 45, stillMax: 6, lightMin: 60 }, opts); this.vals = []; this.last = null; this.brightness = null; }
+    push(lms, brightness) {
+      this.brightness = brightness;
+      const r = read(lms, this.o.signal, this.o.req); this.last = r;
+      if (r.ok) { this.vals.push(r.value); if (this.vals.length > this.o.window) this.vals.shift(); } else this.vals.length = 0;
+      return this.status();
+    }
+    noiseFloor() { // standard deviation of the signal while the person holds still (degrees)
+      const v = this.vals; if (v.length < 10) return null;
+      const m = v.reduce((a, b) => a + b, 0) / v.length;
+      return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length);
+    }
+    status() {
+      const r = this.last || { ok: false, reason: 'no_body' }, nf = this.noiseFloor();
+      const items = [
+        { id: 'visible', label: 'Your whole side is visible', pass: r.ok || (r.reason !== 'low_visibility' && r.reason !== 'no_body') },
+        { id: 'framed', label: 'You are fully inside the picture', pass: r.ok },
+        { id: 'light', label: 'There is enough light', pass: this.brightness == null ? false : this.brightness >= this.o.lightMin },
+        { id: 'still', label: 'Stand or sit still for a moment', pass: nf != null && this.vals.length >= this.o.window && nf <= this.o.stillMax }
+      ];
+      return { ok: items.every(i => i.pass), items, noiseFloor: nf, reason: r.reason };
+    }
+  }
+
+  // Rep state machine: EMA smoothing, hysteresis (down < up), consecutive-frame gating, min phase time.
+  class RepCounter {
+    constructor(c) {
+      this.c = Object.assign({ down: 110, up: 160, min_phase_ms: 400, consecutive_frames: 5, alpha: 0.4 }, c);
+      this.reset();
+    }
+    reset() { this.s = null; this.phase = null; this.start = null; this.cnt = 0; this.pend = null; this.pendN = 0; this.phaseT = 0; this.reps = 0; this.curMin = null; this.lastDownMin = null; this.lastEvent = null; }
+    // Call every frame. ok=false means unusable frame (grey): nothing is scored and pending evidence resets.
+    update(value, ok, tMs) {
+      this.lastEvent = null;
+      if (!ok) { this.pend = null; this.pendN = 0; return null; }
+      this.s = this.s == null ? value : this.s + this.c.alpha * (value - this.s);
+      const z = this.s > this.c.up ? 'up' : this.s < this.c.down ? 'down' : null;
+      if (this.s < this.c.down) this.curMin = this.curMin == null ? this.s : Math.min(this.curMin, this.s);
+      if (!z || z === this.phase) { this.pend = null; this.pendN = 0; return null; }
+      if (this.pend !== z) { this.pend = z; this.pendN = 0; }
+      if (++this.pendN < this.c.consecutive_frames) return null;
+      if (this.phase !== null && tMs - this.phaseT < this.c.min_phase_ms) return null; // too fast: not a real phase
+      const prev = this.phase; if (prev === 'down') { this.lastDownMin = this.curMin; } this.curMin = null; this.phase = z; this.phaseT = tMs; this.pend = null; this.pendN = 0;
+      if (prev === null) { this.start = z; return null; }
+      if (z === this.start) { // completed a cycle back to the starting phase
+        this.reps++; const ex = this.lastDownMin == null ? null : this.lastDownMin; this.lastDownMin = null;
+        this.lastEvent = { type: 'rep', n: this.reps, extreme: ex };
+        return this.lastEvent;
+      }
+      return null;
+    }
+  }
+
+  // Form state for one finished rep. null = no physio range set, so no green/red is shown.
+  // A wrong green is worse than a grey: green needs the rep fully visible and the extreme strictly inside the range.
+  function repFormState(extreme, repFullyVisible, range) {
+    if (!range || range.min == null || range.max == null) return null;
+    if (!repFullyVisible || extreme == null) return 'cant_see';
+    const tol = range.tolerance || 0;
+    if (extreme >= range.min + tol && extreme <= range.max - tol) return 'in_range';
+    if (extreme < range.min - tol || extreme > range.max + tol) return 'adjust';
+    return 'cant_see'; // near the edge: unsure -> grey
+  }
+
+  const api = { LM, VIS_MIN, angle, pickSide, read, SetupCheck, RepCounter, repFormState };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Engine = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* avatar.js - Part B. Original 2D skeleton avatar authored from our own keyframes (joint positions in a 100x100 box).
+   Same joint names the engine uses (sh, hip, kn, an), so demonstration and checker agree. Side view, facing right. */
+(function (root) {
+  const J = ['head', 'sh', 'el', 'wr', 'hip', 'kn', 'an', 'toe'];
+  const k = (head, sh, el, wr, hip, kn, an, toe) => ({ head, sh, el, wr, hip, kn, an, toe });
+  const AV = {
+    sit_to_stand: { view: 'side', furniture: 'chair', ms: [1400, 1400, 1400, 1400], keys: [
+      k([47, 20], [47, 32], [53, 44], [60, 50], [44, 56], [62, 58], [62, 80], [71, 80]),
+      k([58, 22], [55, 33], [60, 44], [66, 46], [46, 54], [62, 62], [60, 82], [69, 82]),
+      k([50, 10], [50, 22], [50, 36], [50, 48], [50, 50], [51, 68], [50, 88], [59, 88]),
+      k([58, 22], [55, 33], [60, 44], [66, 46], [46, 54], [62, 62], [60, 82], [69, 82])],
+      captions: ['Sit tall, feet flat', 'Lean forward', 'Stand up fully', 'Sit back slowly'] },
+    glute_bridge: { view: 'side', ms: [1600, 1600, 1600], keys: [
+      k([12, 80], [24, 80], [34, 80], [44, 80], [50, 80], [68, 62], [76, 80], [85, 80]),
+      k([12, 80], [24, 80], [34, 80], [44, 80], [50, 66], [68, 58], [76, 80], [85, 80]),
+      k([12, 80], [24, 80], [34, 80], [44, 80], [50, 80], [68, 62], [76, 80], [85, 80])],
+      captions: ['Lie on your back, knees bent', 'Lift your hips', 'Lower slowly'] },
+    heel_raise: { view: 'side', furniture: 'counter', ms: [1300, 1300, 1300], keys: [
+      k([50, 10], [50, 22], [52, 36], [56, 46], [50, 50], [51, 68], [50, 88], [59, 88]),
+      k([50, 4], [50, 16], [52, 30], [56, 40], [50, 44], [51, 63], [53, 83], [59, 88]),
+      k([50, 10], [50, 22], [52, 36], [56, 46], [50, 50], [51, 68], [50, 88], [59, 88])],
+      captions: ['Stand, hold the counter', 'Rise onto your toes', 'Lower slowly'] },
+    shoulder_flexion_raise: { view: 'side', ms: [1500, 1500, 1500], keys: [
+      k([50, 10], [50, 22], [50, 36], [50, 48], [50, 50], [51, 68], [50, 88], [59, 88]),
+      k([50, 10], [50, 22], [64, 20], [78, 16], [50, 50], [51, 68], [50, 88], [59, 88]),
+      k([50, 10], [50, 22], [50, 36], [50, 48], [50, 50], [51, 68], [50, 88], [59, 88])],
+      captions: ['Arm by your side', 'Raise to the height your physiotherapist set', 'Lower slowly'] }
+  };
+  const ST = k([50, 10], [50, 22], [50, 36], [50, 48], [50, 50], [51, 68], [50, 88], [59, 88]);
+  AV.mini_squat = { view: 'side', ms: [1400, 1400, 1400], keys: [ST, k([46, 16], [46, 28], [54, 38], [62, 38], [44, 54], [56, 68], [50, 88], [59, 88]), ST], captions: ['Stand tall', 'Bend your knees a little', 'Straighten up slowly'] };
+  const SEAT = k([47, 20], [47, 32], [53, 44], [60, 50], [44, 56], [62, 58], [62, 80], [71, 80]);
+  AV.seated_knee_extension = { view: 'side', furniture: 'chair', ms: [1500, 1500, 1500], keys: [SEAT, k([47, 20], [47, 32], [53, 44], [60, 50], [44, 56], [62, 58], [82, 57], [90, 55]), SEAT], captions: ['Sit tall, feet flat', 'Straighten your knee', 'Lower slowly'] };
+  AV.bicep_curl = { view: 'side', ms: [1400, 1400, 1400], keys: [ST, k([50, 10], [50, 22], [52, 36], [58, 24], [50, 50], [51, 68], [50, 88], [59, 88]), ST], captions: ['Arm by your side', 'Bend your elbow, lift the hand', 'Lower slowly'] };
+  AV.shoulder_side_raise = Object.assign({}, AV.shoulder_flexion_raise, { captions: ['Arm by your side', 'Raise your arm out to the side', 'Lower slowly'] });
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const ease = t => t * t * (3 - 2 * t);
+  function poseAt(id, tMs) { // looped interpolation between keyframes
+    const d = AV[id]; if (!d) return null;
+    const total = d.ms.reduce((a, b) => a + b, 0); let t = ((tMs % total) + total) % total, i = 0;
+    while (t >= d.ms[i]) { t -= d.ms[i]; i++; }
+    const a = d.keys[i], b = d.keys[(i + 1) % d.keys.length], e = ease(t / d.ms[i]), o = {};
+    J.forEach(j => o[j] = lerp(a[j], b[j], e)); return { joints: o, caption: d.captions[i] };
+  }
+  const BONES = [['head', 'sh'], ['sh', 'el'], ['el', 'wr'], ['sh', 'hip'], ['hip', 'kn'], ['kn', 'an'], ['an', 'toe']];
+  function draw(ctx, id, tMs, color) {
+    const w = ctx.canvas.width, h = ctx.canvas.height, p = poseAt(id, tMs); ctx.clearRect(0, 0, w, h); if (!p) return null;
+    const s = Math.min(w, h) / 100, ox = (w - 100 * s) / 2, P = n => [ox + p.joints[n][0] * s, p.joints[n][1] * s];
+    const d = AV[id]; ctx.lineWidth = 3 * s / 1.6; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(128,140,138,.7)';
+    if (d.furniture === 'chair') { ctx.beginPath(); ctx.moveTo(ox + 36 * s, 56 * s); ctx.lineTo(ox + 56 * s, 56 * s); ctx.moveTo(ox + 36 * s, 56 * s); ctx.lineTo(ox + 36 * s, 38 * s); ctx.moveTo(ox + 38 * s, 56 * s); ctx.lineTo(ox + 38 * s, 88 * s); ctx.moveTo(ox + 54 * s, 56 * s); ctx.lineTo(ox + 54 * s, 88 * s); ctx.stroke(); }
+    if (d.furniture === 'counter') { ctx.beginPath(); ctx.moveTo(ox + 52 * s, 46 * s); ctx.lineTo(ox + 90 * s, 46 * s); ctx.moveTo(ox + 86 * s, 46 * s); ctx.lineTo(ox + 86 * s, 88 * s); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(ox, 88.5 * s); ctx.lineTo(ox + 100 * s, 88.5 * s); ctx.stroke();
+    ctx.strokeStyle = color || '#0f766e'; ctx.fillStyle = ctx.strokeStyle;
+    BONES.forEach(([a, b]) => { const A = P(a), B = P(b); ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke(); });
+    const H = P('head'); ctx.beginPath(); ctx.arc(H[0], H[1] - 2 * s, 5 * s, 0, 7); ctx.stroke();
+    J.forEach(n => { const q = P(n); ctx.beginPath(); ctx.arc(q[0], q[1], 1.6 * s, 0, 7); ctx.fill(); });
+    return p.caption;
+  }
+  root.Avatar = { poseAt, draw, has: id => !!AV[id], defs: AV };
+})(window);
+
+</script>
+<script>
+/* avatar3d.js - Part B. 3D demonstration figure built with three.js from OUR OWN keyframes (avatar.js).
+   Original geometry (capsule limbs, spheres) - no third-party character models. Falls back to the 2D avatar if WebGL is missing. */
+(function (root) {
+  const BONES = [['sh', 'hip', .055], ['hip', 'kn', .06], ['kn', 'an', .045], ['an', 'toe', .035], ['sh', 'el', .04], ['el', 'wr', .033]];
+  function mount(box, exId, opts) {
+    opts = opts || {};
+    let renderer;
+    try {
+      if (!root.THREE || !THREE.OrbitControls || !Avatar.has(exId)) throw 0;
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch (e) { return fallback(box, exId); }
+    const w = box.clientWidth || 320, h = opts.height || 240;
+    renderer.setSize(w, h); renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    box.innerHTML = ''; box.appendChild(renderer.domElement); renderer.domElement.style.cssText = 'width:100%;height:' + h + 'px;border-radius:10px;touch-action:none';
+    const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(35, w / h, .1, 50);
+    cam.position.set(1.25, .5, 1.75); // side-on, slightly rotated so it reads as 3D
+    const ctl = new THREE.OrbitControls(cam, renderer.domElement);
+    ctl.target.set(.5, .45, 0); ctl.enablePan = false; ctl.minDistance = 1.5; ctl.maxDistance = 5; ctl.update();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x88aaa5, .9)); const dl = new THREE.DirectionalLight(0xffffff, .6); dl.position.set(2, 3, 2); scene.add(dl);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(4, 2), new THREE.MeshStandardMaterial({ color: 0xb7d3cd })); floor.rotation.x = -Math.PI / 2; floor.position.set(.5, 0, 0); scene.add(floor);
+    const d = Avatar.defs[exId], mat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: .55 }), furn = new THREE.MeshStandardMaterial({ color: 0x9aa5a2 });
+    if (d.furniture === 'chair') { const s = new THREE.Mesh(new THREE.BoxGeometry(.22, .02, .3), furn); s.position.set(.45, .44, 0); scene.add(s); const b = new THREE.Mesh(new THREE.BoxGeometry(.02, .2, .3), furn); b.position.set(.36, .54, 0); scene.add(b); [[.38], [.54]].forEach(([x]) => { const l = new THREE.Mesh(new THREE.BoxGeometry(.02, .42, .02), furn); l.position.set(x, .21, 0); scene.add(l) }); }
+    if (d.furniture === 'counter') { const c = new THREE.Mesh(new THREE.BoxGeometry(.4, .03, .5), furn); c.position.set(.72, .54, 0); scene.add(c); }
+    const P = j => new THREE.Vector3(j[0] / 100 * 1.0, (88 - j[1]) / 100 * 1.0, 0); // joints in metres-ish, floor at y=0
+    const limbs = BONES.map(([a, b, r]) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 14), mat); scene.add(m); return { a, b, m }; });
+    const balls = ['sh', 'hip', 'kn', 'an', 'el', 'wr'].map(n => { const m = new THREE.Mesh(new THREE.SphereGeometry(.05, 14, 10), mat); scene.add(m); return { n, m } });
+    const head = new THREE.Mesh(new THREE.SphereGeometry(.085, 20, 14), mat); scene.add(head);
+    const up = new THREE.Vector3(0, 1, 0); let raf = 0, alive = true;
+    function frame() {
+      if (!alive) return; raf = requestAnimationFrame(frame);
+      const p = Avatar.poseAt(exId, performance.now()); if (!p) return; const J = {}; for (const k in p.joints) J[k] = P(p.joints[k]);
+      limbs.forEach(l => { const A = J[l.a], B = J[l.b], dir = new THREE.Vector3().subVectors(B, A), len = dir.length(); l.m.position.copy(A).addScaledVector(dir, .5); l.m.scale.set(1, len || .001, 1); l.m.quaternion.setFromUnitVectors(up, dir.normalize()) });
+      balls.forEach(b => b.m.position.copy(J[b.n])); head.position.copy(J.head).add(new THREE.Vector3(0, .02, 0));
+      ctl.update(); renderer.render(scene, cam);
+      if (opts.onCaption) opts.onCaption(p.caption);
+    }
+    frame();
+    return { dispose() { alive = false; cancelAnimationFrame(raf); ctl.dispose(); renderer.dispose(); } };
+  }
+  function fallback(box, exId) {
+    box.innerHTML = '<canvas width="360" height="240" style="width:100%;border-radius:10px;background:var(--soft,#e6f2ef)"></canvas>'; const c = box.firstChild; let alive = true;
+    (function f() { if (!alive) return; requestAnimationFrame(f); Avatar.draw(c.getContext('2d'), exId, performance.now()); })();
+    return { dispose() { alive = false } };
+  }
+  root.Avatar3D = { mount };
+})(window);
+
+</script>
+<script>
+/* coach.js - Part B. In-page camera coach (overlay inside index.html, no page navigation).
+   MediaPipe runs on this device only. No video or frames leave the device, none are stored. */
+(function (root) {
+  const DEFAULT_COUNTING = { signal: 'knee_angle', req: ['sh', 'hip', 'kn', 'an'], down: 110, up: 160, min_phase_ms: 400, consecutive_frames: 5 }; // mechanical, not clinical
+  const MODEL = 'models/pose_landmarker_lite.task';
+  const LABEL = { in_range: 'In range', adjust: 'Adjust', cant_see: "Can't see you" };
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14', CLOUD_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+  const Vision = { cache: null, async get(say) { // shared by the coach and the lab: repo copy if present, else CDN
+    if (this.cache) return this.cache; say('Loading camera tools…');
+    const ok = u => fetch(u, { method: 'HEAD' }).then(r => r.ok).catch(() => false), local = await ok('vendor/vision_bundle.mjs');
+    const vis = await import(local ? './vendor/vision_bundle.mjs' : CDN + '/vision_bundle.mjs'), fs = await vis.FilesetResolver.forVisionTasks(local ? 'vendor/wasm' : CDN + '/wasm');
+    say('Loading the pose model (first time can take a few seconds)…');
+    const lm = await vis.PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: (await ok(MODEL)) ? MODEL : CLOUD_MODEL }, runningMode: 'VIDEO', numPoses: 1 });
+    return this.cache = { lm, conn: vis.PoseLandmarker.POSE_CONNECTIONS };
+  } };
+  const camError = e => e && e.name === 'NotAllowedError' ? 'Camera permission is blocked. Click the camera icon in the address bar, choose Allow, then press Use my camera again.' : e && e.name === 'NotFoundError' ? 'No camera was found on this device.' : (e && e.message || String(e));
+
+  function open(P) { // P: {id,name,reps,set,sets,steps,range,counting,view,practice,onDone}
+    const COUNTING = Object.assign({}, DEFAULT_COUNTING, P.counting || {}), SIDE_VIEW = P.view !== 'front';
+    const ov = document.createElement('div'); ov.id = 'coach';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:50;background:#0e1514;color:#e8f0ee;overflow:auto;-webkit-overflow-scrolling:touch';
+    ov.innerHTML = '<div class="cw"></div>'; document.body.appendChild(ov); const W = ov.firstChild;
+    const bar = document.createElement('div'); bar.style.cssText = 'position:sticky;top:0;z-index:70;display:flex;align-items:center;gap:10px;padding:10px 14px;background:#0e1514;border-bottom:1px solid #26342f';
+    bar.innerHTML = '<button id="closeb" style="font:inherit;border-radius:10px;padding:8px 14px;background:#26342f;color:#e8f0ee;border:0;cursor:pointer;font-weight:700">✕ Close</button><b style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(P.name) + '</b><span style="color:#9bb0ab;font-size:.9rem">Set ' + P.set + ' of ' + P.sets + '</span>';
+    ov.insertBefore(bar, W); bar.querySelector('#closeb').onclick = () => { if (run && run.reps > 0 && !finished && !confirm('Close without saving this set?')) return; close(null) };
+    W.style.cssText = 'max-width:640px;margin:0 auto;padding:14px';
+    let conn = null, stage = 'intro', demo = false, hidden = false, source = null, video = null, lm = null, raf = 0, t0 = 0, msg = '', av3 = null, lastPanel = '';
+    let setup = new Engine.SetupCheck({ signal: COUNTING.signal, req: COUNTING.req }), rc = null, run = null, finished = false;
+    const q = s => W.querySelector(s);
+    const btn = 'font:inherit;border:0;border-radius:10px;padding:12px 16px;background:#2dd4bf;color:#04211d;font-weight:700;cursor:pointer';
+    const ghost = 'font:inherit;border-radius:10px;padding:12px 16px;background:transparent;color:#e8f0ee;border:1px solid #26342f;cursor:pointer';
+    const card = 'background:#16201e;border:1px solid #26342f;border-radius:14px;padding:14px;margin-bottom:12px';
+
+    function intro() {
+      if (av3) { av3.dispose(); av3 = null }
+      W.innerHTML = `<div style="${card}"><h2 style="margin:0 0 6px">${esc(P.name)}</h2><p style="color:#9bb0ab;margin:0">Set ${P.set} of ${P.sets} · target ${P.reps} reps</p>
+        <div id="av3" style="margin-top:10px"></div><p id="cap" style="text-align:center;color:#9bb0ab;min-height:1.4em;margin:6px 0"></p>
+        <ol>${(P.steps || []).map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+        <div style="background:#14302b;border-radius:10px;padding:10px 12px;font-size:.9rem">Camera hint: put your phone about 2 metres away at about hip height, ${SIDE_VIEW ? 'side on' : 'facing you'}, with your whole body in view. Wear fitted clothing. Video stays on this phone and is never saved or sent.</div></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><button id="cam" style="${btn};flex:1 1 140px">Use my camera</button>${P.practice ? `<button id="prac" style="${ghost};flex:1 1 140px">Practice without camera</button>` : ''}</div>
+        <p id="st" style="color:#9bb0ab;font-size:.95rem">${esc(msg)}</p><button id="x" style="${ghost}">Back to my plan</button>`;
+      if (Avatar.has(P.id)) av3 = Avatar3D.mount(q('#av3'), P.id, { height: 220, onCaption: c => { const e = q('#cap'); if (e && e.textContent !== c) e.textContent = c } });
+      q('#cam').onclick = () => begin(false); if (q('#prac')) q('#prac').onclick = () => begin(true); q('#x').onclick = () => close(null);
+    }
+    const say = m => { msg = m; const e = q('#st'); if (e) e.textContent = m };
+    async function begin(isDemo) {
+      demo = isDemo; msg = '';
+      if (!demo) {
+        const b = q('#cam'); if (b) b.disabled = true;
+        try {
+          if (!root.isSecureContext) throw new Error('The camera needs a secure page. Open the app from its https link (not a downloaded file).');
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser cannot open the camera.');
+          say('Waiting for camera permission… click Allow in the browser prompt.');
+          source = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+          const V = await Vision.get(say); lm = V.lm; conn = V.conn;
+        } catch (e) {
+          if (source) { source.getTracks().forEach(t => t.stop()); source = null }
+          msg = 'Could not start the camera: ' + camError(e) + ' You can still practise without the camera or count yourself.'; intro(); return;
+        }
+      }
+      if (av3) { av3.dispose(); av3 = null }
+      stage = 'setup'; setup = new Engine.SetupCheck({ signal: COUNTING.signal, req: COUNTING.req }); lastPanel = '';
+      W.innerHTML = `<div id="vbox" style="position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:3/4"><div style="position:absolute;inset:0;transform:scaleX(-1)"><video id="v" playsinline muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></video><canvas id="ov" style="position:absolute;inset:0;width:100%;height:100%"></canvas></div>
+        <div style="position:absolute;left:10px;top:10px;right:10px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none"><div><div id="n" style="font-size:3.4rem;font-weight:800;line-height:1;text-shadow:0 2px 8px #000">0</div><div style="color:#9bb0ab">of ${P.reps}</div></div><span id="pill" style="padding:4px 12px;border-radius:99px;font-weight:700;background:#0008;border:2px solid #9aa5a2"></span></div>
+        <canvas id="pip" width="200" height="200" style="position:absolute;right:10px;bottom:10px;width:30%;aspect-ratio:1;background:#0b100fcc;border-radius:10px"></canvas></div>
+        <div id="panel" style="${card};margin-top:12px"></div><button id="stop" style="${ghost}">Stop</button>
+        <button id="pain" style="position:fixed;right:14px;bottom:14px;background:#b91c1c;color:#fff;border:0;font:inherit;font-weight:700;padding:16px 22px;border-radius:99px;z-index:60">Pain – stop</button>`;
+      video = q('#v'); if (!demo) { video.srcObject = source; video.play() }
+      q('#stop').onclick = () => finish(false, true); q('#pain').onclick = () => finish(true, false);
+      loop();
+    }
+    function panel(h) { const p = q('#panel'); if (p && h !== lastPanel) { p.innerHTML = h; lastPanel = h; bind() } }
+    function bind() { const s = q('#go'); if (s) s.onclick = startCount; const h = q('#hide'); if (h) h.onchange = e => hidden = e.target.checked }
+    function demoLandmarks(t) {
+      const p = Avatar.poseAt(P.id, t), a = []; for (let i = 0; i < 33; i++) a.push({ x: .5, y: .5, visibility: .05 }); if (!p) return a; const v = hidden ? .2 : .99;
+      [['sh', 11, 12], ['el', 13, 14], ['wr', 15, 16], ['hip', 23, 24], ['kn', 25, 26], ['an', 27, 28]].forEach(([n, l, r]) => { const q2 = { x: p.joints[n][0] / 100, y: p.joints[n][1] / 100, visibility: v }; a[l] = q2; a[r] = q2 }); return a;
+    }
+    function brightness() { const c = brightness.c || (brightness.c = document.createElement('canvas')); c.width = c.height = 16; const x = c.getContext('2d', { willReadFrequently: true }); try { x.drawImage(video, 0, 0, 16, 16); const d = x.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2]; return s / 256 } catch (e) { return null } }
+    function landmarks(t) { if (demo) return demoLandmarks(stage === 'run' ? t - t0 : 0); if (!video || video.readyState < 2 || !lm) return null; const r = lm.detectForVideo(video, t); return r && r.landmarks && r.landmarks[0] || null }
+    function loop() {
+      if (finished) return; raf = requestAnimationFrame(loop); const t = performance.now(), L = landmarks(t), ov = q('#ov'); if (!ov) return;
+      if (!demo && video.videoWidth) { ov.width = video.videoWidth; ov.height = video.videoHeight; q('#vbox').style.aspectRatio = video.videoWidth + '/' + video.videoHeight } else { ov.width = 360; ov.height = 480 }
+      if (stage === 'setup') {
+        const st = setup.push(L, demo ? 150 : brightness());
+        panel(`<h2 style="margin:0 0 6px">Quick setup check</h2>${st.items.map(i => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><span style="width:14px;height:14px;border-radius:50%;background:${i.pass ? '#4ade80' : '#9aa5a2'}"></span>${i.label}</div>`).join('')}
+          <p style="color:#9bb0ab;font-size:.9rem">${st.noiseFloor != null ? 'Movement noise measured on this phone: ' + st.noiseFloor.toFixed(1) + '°' : 'Measuring…'}</p>
+          ${demo ? `<label style="color:#9bb0ab;font-size:.9rem"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label><br>` : ''}${st.ok ? '' : '<p style="color:#9bb0ab;font-size:.9rem">Counting needs these joints visible. If you cannot fit them in view you can still start; the coach will show grey when it cannot see you.</p>'}<button id="go" style="${btn}">${st.ok ? 'Start' : 'Start anyway'}</button>`);
+        skeleton(L, 'cant_see');
+      } else if (stage === 'count') skeleton(L, 'cant_see'); else if (stage === 'run') tick(L, t);
+      const pip = q('#pip'); if (pip) { if (Avatar.has(P.id)) Avatar.draw(pip.getContext('2d'), P.id, t, '#2dd4bf'); else pip.style.display = 'none' }
+    }
+    function startCount() { stage = 'count'; let n = 3; panel(`<div style="font-size:5rem;font-weight:800;text-align:center">3</div>`); const iv = setInterval(() => { n--; if (n <= 0) { clearInterval(iv); startRun() } else panel(`<div style="font-size:5rem;font-weight:800;text-align:center">${n}</div>`) }, 1000) }
+    function startRun() {
+      rc = new Engine.RepCounter(COUNTING); const now = performance.now(); run = { reps: 0, inRange: 0, adjust: 0, cantMs: 0, lastT: now, startT: now, repBad: false, last: null, flash: 0 }; t0 = now; stage = 'run';
+      panel(`<p style="color:#9bb0ab;margin:0">Move at your own pace. Press Pain at any time to stop.</p>${demo ? `<label style="color:#9bb0ab;font-size:.9rem"><input type="checkbox" id="hide"> Pretend I'm out of view</label>` : ''}`);
+    }
+    function tick(L, t) {
+      const r = Engine.read(L, COUNTING.signal, COUNTING.req), dt = t - run.lastT; run.lastT = t; if (!r.ok) { run.cantMs += dt; run.repBad = true }
+      const ev = rc.update(r.value, r.ok, t);
+      if (ev) { run.reps = ev.n; const fs = Engine.repFormState(ev.extreme, !run.repBad, P.range); run.repBad = false; if (fs === 'in_range') run.inRange++; else if (fs === 'adjust') run.adjust++; if (fs) { run.last = fs; run.flash = t + 1500 } }
+      const shown = !r.ok ? 'cant_see' : (P.range && t < run.flash ? run.last : null);
+      q('#n').textContent = run.reps; const pill = q('#pill'), col = { in_range: '#4ade80', adjust: '#f87171', cant_see: '#9aa5a2' }[shown] || '#2dd4bf';
+      pill.style.borderColor = col; pill.style.color = col; pill.textContent = shown ? LABEL[shown] : (P.range ? '' : 'Counting only'); skeleton(L, shown);
+      if (run.reps >= P.reps) finish(false, false);
+    }
+    function skeleton(L, state) {
+      const ov = q('#ov'); if (!ov) return; const x = ov.getContext('2d'); x.clearRect(0, 0, ov.width, ov.height); if (!L) return;
+      if (!demo && conn) { x.lineWidth = 3; x.strokeStyle = 'rgba(143,255,68,.75)'; conn.forEach(({ start, end }) => { if ((L[start].visibility || 0) < .5 || (L[end].visibility || 0) < .5) return; x.beginPath(); x.moveTo(L[start].x * ov.width, L[start].y * ov.height); x.lineTo(L[end].x * ov.width, L[end].y * ov.height); x.stroke() }) }
+      const col = { in_range: '#4ade80', adjust: '#f87171', cant_see: '#9aa5a2' }[state] || '#2dd4bf'; x.strokeStyle = x.fillStyle = col; x.lineWidth = 4;
+      const sd = Engine.pickSide(L, COUNTING.req).side; if (!sd) return; const pts = COUNTING.req.map(k => L[Engine.LM[sd][k]]);
+      x.beginPath(); pts.forEach((p, i) => { const X = p.x * ov.width, Y = p.y * ov.height; i ? x.lineTo(X, Y) : x.moveTo(X, Y) }); x.stroke(); pts.forEach(p => { x.beginPath(); x.arc(p.x * ov.width, p.y * ov.height, 6, 0, 7); x.fill() });
+    }
+    function finish(pain, stopped) {
+      if (finished) return; finished = true; cancelAnimationFrame(raf); if (source) source.getTracks().forEach(t => t.stop());
+      const res = { item: P.item, set: P.set, reps_done: run ? run.reps : 0, in_range_reps: run ? run.inRange : 0, adjust_reps: run ? run.adjust : 0, cant_see_seconds: run ? Math.round(run.cantMs / 1000) : 0,
+        set_seconds: run ? Math.round((performance.now() - run.startT) / 1000) : 0, completed: !pain && !stopped && !!run && run.reps >= P.reps, pain: !!pain, stopped: !!stopped, mode: demo ? 'practice' : 'camera' };
+      if (demo && !pain) { W.innerHTML = `<div style="${card}"><h2 style="margin:0 0 6px">Practice finished</h2><p>You counted ${res.reps_done} reps. Practice is not saved.</p><button id="ok" style="${btn}">Back to my plan</button></div>`; q('#ok').onclick = () => close(null); const pb = document.getElementById('pain'); if (pb) pb.remove(); return }
+      close(res);
+    }
+    function close(res) { finished = true; cancelAnimationFrame(raf); if (av3) av3.dispose(); if (source) source.getTracks().forEach(t => t.stop()); ov.remove(); const pb = document.getElementById('pain'); if (pb) pb.remove(); P.onDone && P.onDone(res) }
+    intro();
+  }
+  function lab(list) { // in-app camera lab: same loader and engine as the coach, whole-body skeleton, live angle
+    const ov = document.createElement('div'); ov.style.cssText = 'position:fixed;inset:0;z-index:50;background:#0e1514;color:#e8f0ee;overflow:auto';
+    const b = 'font:inherit;border:0;border-radius:10px;padding:10px 14px;background:#2dd4bf;color:#04211d;font-weight:700;cursor:pointer';
+    ov.innerHTML = `<div style="position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;padding:10px 14px;background:#0e1514;border-bottom:1px solid #26342f"><button id="lx" style="${b};background:#26342f;color:#e8f0ee">✕ Close</button><b style="flex:1">Camera lab</b></div>
+      <div style="max-width:640px;margin:0 auto;padding:14px"><p style="color:#9bb0ab;margin-top:0">Owner testing. Video stays on this device.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><select id="ls" style="font:inherit;padding:10px;border-radius:10px;flex:1">${list.map((e, i) => `<option value="${i}">${esc(e.name)}</option>`).join('')}</select><button id="lg" style="${b}">Start camera</button></div>
+      <p id="lt" style="padding:10px;border-radius:8px;background:#26342f">Press Start camera</p>
+      <div id="lb" style="position:relative;aspect-ratio:4/3;background:#000;border-radius:12px;overflow:hidden"><div style="position:absolute;inset:0;transform:scaleX(-1)"><video id="lv" playsinline muted style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></video><canvas id="lc" style="position:absolute;inset:0;width:100%;height:100%"></canvas></div></div>
+      <p>Reps <b id="lr" style="font-size:28px">0</b> &nbsp; Angle <b id="la">–</b>°</p></div>`;
+    document.body.appendChild(ov); const z = s => ov.querySelector(s); let src = null, raf = 0, on = false, rc = null, cfg = null;
+    const stop = () => { on = false; cancelAnimationFrame(raf); if (src) src.getTracks().forEach(t => t.stop()); src = null };
+    z('#lx').onclick = () => { stop(); ov.remove() };
+    z('#lg').onclick = async () => { stop(); const e = list[+z('#ls').value]; cfg = Object.assign({}, DEFAULT_COUNTING, e.counting || {}); rc = new Engine.RepCounter(cfg); z('#lr').textContent = 0;
+      try { const t = m => z('#lt').textContent = m; t('Waiting for camera permission… click Allow.'); src = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        const V = await Vision.get(t), v = z('#lv'), cv = z('#lc'), x = cv.getContext('2d'); v.srcObject = src; await v.play(); cv.width = v.videoWidth; cv.height = v.videoHeight; z('#lb').style.aspectRatio = cv.width + '/' + cv.height; on = true; t('Camera running. Show the whole body for this exercise.'); let last = -1;
+        (function f() { if (!on) return; raf = requestAnimationFrame(f); if (v.currentTime === last) return; last = v.currentTime; const r = V.lm.detectForVideo(v, performance.now()), L = r.landmarks && r.landmarks[0]; x.clearRect(0, 0, cv.width, cv.height);
+          if (!L) { t("Can't see you"); return } x.strokeStyle = '#8f4'; x.lineWidth = 3; V.conn.forEach(({ start, end }) => { x.beginPath(); x.moveTo(L[start].x * cv.width, L[start].y * cv.height); x.lineTo(L[end].x * cv.width, L[end].y * cv.height); x.stroke() });
+          const rd = Engine.read(L, cfg.signal, cfg.req); if (!rd.ok) { t("Can't see the joints needed for " + e.name); return } t('Tracking'); z('#la').textContent = Math.round(rd.value); const ev = rc.update(rd.value, true, performance.now()); if (ev) z('#lr').textContent = ev.n })();
+      } catch (er) { stop(); z('#lt').textContent = 'Could not start: ' + camError(er) }
+    };
+  }
+  root.Coach = { open, lab };
+})(window);
+
+</script>
 <script>
 "use strict";
 /* ---------- Fixed wording (legal-guardrails.md, word for word) ---------- */
@@ -51,14 +419,27 @@ const RED_FLAGS=["Chest pain","Dizziness or feeling faint","New numbness or ting
 
 /* ---------- Catalogue: ALL DRAFT. Ranges stay null; physio sets them. Visible only in Owner test mode. ---------- */
 const CATALOGUE=[
- {id:"sit_to_stand",name:"Sit to stand",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",
+ {id:"sit_to_stand",name:"Sit to stand",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"side",practice:true,
   steps:["Sit near the front of a stable chair with your feet flat.","Stand up, then sit back down slowly."]},
+ {id:"mini_squat",name:"Mini squat",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"side",
+  counting:{signal:["hip","kn","an"],req:["hip","kn","an"],down:137,up:162},
+  steps:["Stand tall, holding a counter if you need balance.","Bend your knees a little, then straighten up slowly."]},
+ {id:"seated_knee_extension",name:"Seated knee extension",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"side",
+  counting:{signal:["hip","kn","an"],req:["hip","kn","an"],down:110,up:152},
+  steps:["Sit tall on a stable chair with your feet flat.","Straighten one knee, then lower the foot slowly."]},
+ {id:"bicep_curl",name:"Bicep curl",region:"upper_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"side",
+  counting:{signal:["sh","el","wr"],req:["sh","el","wr"],down:75,up:142},
+  steps:["Stand tall with your arm by your side.","Bend your elbow to lift the hand toward your shoulder, then lower slowly."]},
+ {id:"shoulder_flexion_raise",name:"Shoulder front raise",region:"upper_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"side",
+  counting:{signal:["hip","sh","el"],req:["hip","sh","el"],down:35,up:77},
+  steps:["Stand tall with arms by your sides.","Raise one arm forward to the height your physiotherapist set, then lower."]},
+ {id:"shoulder_side_raise",name:"Shoulder side raise",region:"upper_limb",status:"draft",approved_by:null,approved_on:null,mode:"scored",view:"front",
+  counting:{signal:["hip","sh","el"],req:["hip","sh","el"],down:35,up:77},
+  steps:["Stand tall facing the camera with arms by your sides.","Raise one arm out to the side, then lower slowly."]},
  {id:"glute_bridge",name:"Glute bridge",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
   steps:["Lie on your back with knees bent and feet flat.","Lift your hips, then lower them slowly."]},
  {id:"heel_raise",name:"Heel raise",region:"lower_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
-  steps:["Stand holding a counter for balance.","Rise onto your toes, then lower slowly."]},
- {id:"shoulder_flexion_raise",name:"Shoulder flexion raise",region:"upper_limb",status:"draft",approved_by:null,approved_on:null,mode:"video_only",
-  steps:["Stand tall with arms by your sides.","Raise one arm forward to the height your physiotherapist set, then lower."]}
+  steps:["Stand holding a counter for balance.","Rise onto your toes, then lower slowly."]}
 ];
 
 /* ---------- Data layer: local demo adapter. Same shape as schema.sql, so a Supabase adapter can replace it. ---------- */
@@ -73,21 +454,27 @@ const today=()=>new Date().toISOString().slice(0,10);
 const addDays=(s,n)=>{const d=new Date(s);d.setDate(d.getDate()+n);return d.toISOString().slice(0,10)};
 
 /* ---------- State ---------- */
-let S={role:null,patientId:null,testMode:store.get("test",false),view:"home",sel:null,draft:null,flags:null,flow:"consent"};
+let S={role:null,patientId:null,testMode:store.get("test",!(window.PHYSIO_CONFIG&&window.PHYSIO_CONFIG.SUPABASE_URL)),view:"home",sel:null,draft:null,flags:null,flow:"consent"};
 const $=s=>document.querySelector(s);const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const exList=()=>CATALOGUE.filter(e=>e.status==="approved"||S.testMode);
 const exById=id=>CATALOGUE.find(e=>e.id===id);
 
 function render(){
  $("#mode").textContent=(LIVE?"Supabase":"Local demo")+(navigator.onLine===false?" · Offline (saved on this phone)":"");
- $("#hdr").innerHTML=S.role?`<button class="ghost" onclick="signOut()">Sign out</button>`:"";
+ $("#hdr").innerHTML=(S.view!=="home"?`<button class="ghost" onclick="goBack()">← Back</button> `:"")+(S.role?`<button class="ghost" onclick="signOut()">Sign out</button>`:"");
  $("#foot").innerHTML=`<p>${esc(INTENDED_USE)}</p><p>For adults (18+) only.</p>`;
  const v={home:home,physio:physio,add:addPatient,build:build,detail:detail,patient:patientApp}[S.view]||home;
  $("#app").innerHTML=v();
  mount3d();
 }
 function go(v,x){S.view=v;if(x!==undefined)S.sel=x;render();scrollTo(0,0)}
-function signOut(){S={...S,role:null,patientId:null,view:"home",flow:"consent",flags:null};render()}
+function goBack(){const v=S.view;
+ if(v==="build"){S.draft=null;go("detail",S.sel)}else if(v==="detail"||v==="add")go("physio");
+ else if(v==="patient"){if(S.flow==="session")exitSession();else if(S.backToPhysio){const id=S.backToPhysio;S.backToPhysio=null;S.role="physio";S.patientId=null;S.flow="consent";go("detail",id)}else{S.flow="home";S.patientId=null;go("home")}} else go("home")}
+function exitSession(){if(confirm("Leave this session? Sets you already finished are saved.")){S.flow="home";render()}}
+function prevEx(){S.idx=Math.max(0,S.idx-1);S.set=1;render()}
+function skipEx(){S.idx++;S.set=1;render()}
+function signOut(){S={...S,backToPhysio:null,role:null,patientId:null,view:"home",flow:"consent",flags:null};render()}
 
 /* ---------- Home / sign-in ---------- */
 function home(){return `
@@ -97,7 +484,7 @@ function home(){return `
 <div class="card"><h3>Owner test mode</h3>
 <p class="mute">Draft exercises are visible to the owner/test account only. No exercise is approved yet, so without this switch the plan builder is empty by design.</p>
 <label class="row" style="color:var(--ink)"><input type="checkbox" style="width:auto" ${S.testMode?"checked":""} onchange="S.testMode=this.checked;store.set('test',S.testMode);render()"> Show draft exercises (test plans only)</label></div>
-<div class="card"><h3>About</h3><p class="mute">${esc(INTENDED_USE)}</p><p><a href="privacy.html">Privacy notice</a> · <a href="terms.html">Terms of use</a> · <a href="lab.html">Camera test lab</a></p></div>
+<div class="card"><h3>About</h3><p class="mute">${esc(INTENDED_USE)}</p><p><a href="privacy.html">Privacy notice</a> · <a href="terms.html">Terms of use</a> · <a href="#" onclick="Coach.lab(CATALOGUE.filter(e=>e.mode==='scored'));return false">Camera lab</a></p></div>
 ${LIVE?"":`<div class="notice">Running in local demo mode: data stays in this browser. Add your Supabase URL and anon key to config.js to connect.</div>`}`}
 
 /* ---------- Physio dashboard ---------- */
@@ -125,9 +512,9 @@ function build(){
  const p=db().patients.find(x=>x.id===S.sel);const dr=S.draft||(S.draft={items:[],days:7,note:""});
  const list=exList();
  return `<div class="card"><h2>Plan for ${esc(p.name)}</h2>
- <label>Add an exercise</label><div class="row"><select id="ex" class="grow">${list.length?list.map(e=>`<option value="${e.id}">${esc(e.name)}${e.status==="draft"?" (DRAFT)":""}</option>`).join(""):`<option value="">No approved exercises yet</option>`}</select>
+ <label>Add an exercise</label><div class="row"><select id="ex" class="grow">${list.length?list.map(e=>`<option value="${e.id}">${esc(e.name)}${e.mode==="scored"?" · camera":" · video only"}${e.status==="draft"?" (DRAFT)":""}</option>`).join(""):`<option value="">No approved exercises yet</option>`}</select>
  <button onclick="addItem()" ${list.length?"":"disabled"}>Add</button></div>
- ${list.length?"":`<p class="mute">Exercises appear here only after a named physiotherapist approves them. Turn on Owner test mode on the home screen to try the flow.</p>`}
+ ${list.length?"":`<p class="mute">Exercises appear here only after a named physiotherapist approves them.</p><button class="ghost" onclick="S.testMode=true;store.set('test',true);render()">Turn on Owner test mode to see draft exercises</button>`}
  ${dr.items.map((it,i)=>`<div class="item" style="align-items:flex-start"><div class="grow"><b>${esc(exById(it.exercise_id).name)}</b>
  <div class="row" style="margin-top:6px"><label style="margin:0">Sets <input type="number" min="1" value="${it.sets}" onchange="dr(${i},'sets',this.value)" style="width:70px"></label>
  <label style="margin:0">Reps <input type="number" min="1" value="${it.reps}" onchange="dr(${i},'reps',this.value)" style="width:70px"></label>
@@ -175,11 +562,15 @@ function detail(){
  ${plan?`<p>Plan v${plan.version} ${plan.test?'<span class="badge warn">TEST</span>':""} · expires ${plan.expires_at}${plan.expires_at<today()?' <span class="badge warn">Expired</span>':""}</p>
  <p class="mute">Give the patient this one-time code:</p><div class="otp">${plan.otp}</div>`:`<p class="mute">No plan yet.</p>`}
  <div class="row" style="margin-top:12px"><button onclick="S.draft=null;go('build','${p.id}')">${plan?"Edit (new version)":"Build plan"}</button>
- ${plan?`<button class="ghost" onclick="renew('${plan.id}')">Renew +7 days</button>`:""}</div></div>${rep}`}
+ ${plan?`<button class="ghost" onclick="renew('${plan.id}')">Renew +7 days</button><button class="ghost" onclick="tryAsPatient('${p.id}')">Try as this patient</button>`:""}</div></div>${rep}`}
+function tryAsPatient(pid){S.backToPhysio=pid;S.patientId=pid;S.role="patient";S.flow="home";go("patient")}
 function renew(id){const d=db();const pl=d.plans.find(x=>x.id===id);pl.expires_at=addDays(pl.expires_at<today()?today():pl.expires_at,7);save(d);render()}
 
 /* ---------- Patient app ---------- */
 function patientApp(){
+ const bar=S.backToPhysio?`<div class="notice row" style="margin-bottom:12px;justify-content:space-between"><span>You are previewing as the patient.</span><button class="ghost" onclick="const id=S.backToPhysio;S.backToPhysio=null;S.role='physio';S.patientId=null;S.flow='consent';go('detail',id)">Back to physiotherapist</button></div>`:"";
+ return bar+patientApp2()}
+function patientApp2(){
  if(S.flow==="enter"||!S.patientId)return `<div class="card"><h2>Open your plan</h2><label>Code from your physiotherapist</label>
   <input id="otp" inputmode="numeric" maxlength="6" placeholder="6 digits"><div class="row" style="margin-top:10px"><button onclick="openPlan()">Open</button><button class="ghost" onclick="go('home')">Back</button></div></div>`;
  const d=db();const p=d.patients.find(x=>x.id===S.patientId);const plan=d.plans.find(x=>x.patient_id===p.id&&x.status==="active");
@@ -213,14 +604,14 @@ function sessionView(plan,p){
  if(!it){const s=d.sessions.find(x=>x.id===S.session);if(s&&!s.ended_at){s.ended_at=new Date().toISOString();save(d)}
   return `<div class="card"><h2>Session finished</h2><p>Contact your physiotherapist if anything felt wrong.</p><button onclick="S.flow='home';render()">Back to plan</button></div>`}
  const e=exById(it.exercise_id);
- return `<div class="steps">${items.map((_,i)=>`<span class="${i<=S.idx?"on":""}"></span>`).join("")}</div>
+ return `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>Exercise ${S.idx+1} of ${items.length}</b><button class="ghost" onclick="exitSession()">✕ Close session</button></div><div class="steps">${items.map((_,i)=>`<span class="${i<=S.idx?"on":""}"></span>`).join("")}</div>
  <div class="card"><h2>${esc(e.name)}</h2><p class="mute">Set ${S.set} of ${it.sets} · target ${it.reps} reps</p>
  ${Avatar.has(e.id)?`<div id="av3"></div><p id="cap" class="mute" style="text-align:center;min-height:1.4em">Drag to turn the figure</p>`:""}
  <ol>${e.steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>
  ${e.mode==="scored"?`<button onclick="launchCoach('${it.id}')">Use camera coach</button><p class="mute">The camera runs on your phone only. No video is saved or sent.</p><h3>Or count yourself</h3>`:`<div class="notice">Follow the demonstration and count your own reps.</div>`}
  <label>Reps you completed</label><input id="reps" type="number" min="0" value="${it.reps}">
  <div class="row" style="margin-top:12px"><button class="${e.mode==="scored"?"ghost":""}" onclick="doneSet('${it.id}',false)">Set done</button><button class="ghost" onclick="doneSet('${it.id}',true)">Skip set</button></div></div>
- <button class="pain" onclick="painStop('${it.id}')">Pain – stop</button>`}
+ <div class="row" style="margin-bottom:70px"><button class="ghost" onclick="prevEx()" ${S.idx?"":"disabled"}>← Previous exercise</button><button class="ghost" onclick="skipEx()">Skip exercise →</button><button class="ghost" onclick="exitSession()">Exit session</button></div><button class="pain" onclick="painStop('${it.id}')">Pain – stop</button>`}
 let av3=null;
 function mount3d(){if(av3){av3.dispose();av3=null}const box=document.getElementById("av3");if(!box||S.view!=="patient"||S.flow!=="session")return;
  const d=db();const pl=d.plans.find(x=>x.patient_id===S.patientId&&x.status==="active");const it=pl&&d.items.filter(i=>i.plan_id===pl.id)[S.idx];if(!it)return;
@@ -228,7 +619,7 @@ function mount3d(){if(av3){av3.dispose();av3=null}const box=document.getElementB
 function launchCoach(itemId){const d=db();const it=d.items.find(i=>i.id===itemId);const e=exById(it.exercise_id);
  if(av3){av3.dispose();av3=null}
  const range=(it.form_min!=null&&it.form_max!=null)?{min:it.form_min,max:it.form_max,tolerance:it.form_tol||0}:null;
- Coach.open({id:e.id,name:e.name,reps:it.reps,set:S.set,sets:it.sets,item:it.id,steps:e.steps,range,onDone:res=>{
+ Coach.open({id:e.id,name:e.name,reps:it.reps,set:S.set,sets:it.sets,item:it.id,steps:e.steps,range,counting:e.counting,view:e.view,practice:Avatar.has(e.id),onDone:res=>{
   if(!res){render();return}
   if(res.pain){painStop(res.item);return}
   recordSet(res.item,{reps:res.reps_done,completed:res.completed,in_range:res.in_range_reps,adjust:res.adjust_reps,cant:res.cant_see_seconds,secs:res.set_seconds,source:"camera"});
@@ -246,7 +637,6 @@ function delData(pid){if(!confirm("Delete all your data? This cannot be undone."
  const plans=d.plans.filter(x=>x.patient_id===pid).map(x=>x.id);const ses=d.sessions.filter(s=>plans.includes(s.plan_id)).map(s=>s.id);
  d.results=d.results.filter(r=>!ses.includes(r.session_id));d.pain=d.pain.filter(r=>!ses.includes(r.session_id));d.sessions=d.sessions.filter(s=>!ses.includes(s.id));
  d.items=d.items.filter(i=>!plans.includes(i.plan_id));d.plans=d.plans.filter(x=>x.patient_id!==pid);d.consents=d.consents.filter(c=>c.patient_id!==pid);d.patients=d.patients.filter(x=>x.id!==pid);save(d);signOut()}
-if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 addEventListener("online",render);addEventListener("offline",render);
 render();
 </script>
