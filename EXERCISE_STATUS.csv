@@ -1,0 +1,256 @@
+exercise,id,avatar demo,camera
+Sit to stand,sit_to_stand,yes,counts reps
+Mini squat,mini_squat,yes,counts reps
+Seated knee extension,seated_knee_extension,yes,counts reps
+Bicep curl,bicep_curl,yes,counts reps
+Shoulder front raise,shoulder_flexion_raise,yes,counts reps
+Shoulder side raise,shoulder_side_raise,yes,counts reps
+Glute bridge,glute_bridge,yes,counts reps
+Heel raise,heel_raise,yes,counts reps
+Arm supported in front (stroke),sr_0,yes,counts reps
+Arm supported to side (stroke),sr_1,yes,counts reps
+Assisted arm lift lying (stroke),sr_2,yes,counts reps
+Assisted elbow extension at table (stroke),sr_3,yes,counts reps
+Assisted elbow extension seated (stroke),sr_4,yes,counts reps
+Assisted forearm turn (stroke),sr_5,NO,no auto count
+Assisted wrist extension (stroke),sr_6,NO,no auto count
+Assisted finger extension (stroke),sr_7,yes,counts reps
+Assisted thumb extension (stroke),sr_8,NO,no auto count
+Two-hand bottle lift (stroke),sr_9,yes,counts reps
+Table elbow extension (stroke),sr_10,yes,counts reps
+Wrist extension over box (stroke),sr_11,NO,no auto count
+Hand opening (stroke),sr_12,yes,counts reps
+Ruler line drawing (stroke),sr_13,NO,no auto count
+"Bottle over box, one hand (stroke)",sr_14,yes,counts reps
+Bottle hand-to-hand over box (stroke),sr_15,NO,no auto count
+Bottle forearm turns (stroke),sr_16,NO,no auto count
+Spoon to mouth (stroke),sr_17,yes,counts reps
+Hair brushing (stroke),sr_18,yes,counts reps
+Bottle holding (stroke),sr_19,NO,no auto count
+Bottle cap opening (stroke),sr_20,NO,no auto count
+Cup holding at sink (stroke),sr_21,NO,no auto count
+Tap turning (stroke),sr_22,NO,no auto count
+Alphabet writing (stroke),sr_23,NO,no auto count
+Page turning (stroke),sr_24,NO,no auto count
+Wall ball throw (stroke),sr_25,yes,counts reps
+Partner ball throw (stroke),sr_26,yes,counts reps
+Heel sitting (stroke),sr_27,yes,counts reps
+Seated leg extension stretch (stroke),sr_28,yes,counts reps
+Step calf stretch (stroke),sr_29,yes,counts reps
+Book calf stretch (stroke),sr_30,yes,no auto count
+Standing hip abduction (stroke),sr_31,yes,counts reps
+Standing hip extension (stroke),sr_32,yes,counts reps
+Seated knee lift (stroke),sr_33,yes,counts reps
+Prone knee bend (stroke),sr_34,yes,counts reps
+Seated toe lift (stroke),sr_35,yes,counts reps
+Step tap on books (stroke),sr_36,yes,counts reps
+Affected knee lift standing (stroke),sr_37,yes,counts reps
+Other knee lift standing (stroke),sr_38,yes,counts reps
+Step over bottles (stroke),sr_39,yes,counts reps
+Step over boxes (stroke),sr_40,yes,counts reps
+Figure-8 walking (stroke),sr_41,NO,no auto count
+"Stairs, unaffected leg first (stroke)",sr_42,yes,no auto count
+"Stairs, affected leg first (stroke)",sr_43,yes,no auto count
+"Stairs, alternating (stroke)",sr_44,yes,no auto count
+Floor object pick-up (stroke),sr_45,yes,counts reps
+Wall ball kick (stroke),sr_46,yes,no auto count
+Partner ball kick (stroke),sr_47,yes,no auto count
+"Floor to chair, part 1 (stroke)",sr_48,yes,counts reps
+"Floor to chair, part 2 (stroke)",sr_49,yes,counts reps
+"Floor rise, part 1 (stroke)",sr_50,yes,counts reps
+"Floor rise, part 2 (stroke)",sr_51,yes,counts reps
+"Floor rise, part 3 (stroke)",sr_52,yes,counts reps
+"Floor rise, part 4 (stroke)",sr_53,NO,no auto count
+Quarter squat,lb_0,yes,counts reps
+Wall squat,lb_1,yes,counts reps
+Supported squat,lb_2,yes,counts reps
+Squat to high box,lb_3,yes,counts reps
+Split stance mini squat,lb_4,yes,counts reps
+Ball wall squat,lb_5,yes,counts reps
+Band mini squat,lb_6,yes,counts reps
+Sumo mini squat,lb_7,yes,counts reps
+Terminal range squat,lb_8,yes,counts reps
+Chair squat,lb_9,yes,counts reps
+Box squat,lb_10,yes,counts reps
+Goblet squat,lb_11,yes,counts reps
+High seat sit to stand,lb_12,yes,counts reps
+Staggered stance sit to stand,lb_13,yes,counts reps
+Weighted sit to stand,lb_14,yes,counts reps
+Split squat,lb_15,yes,counts reps
+Static lunge,lb_16,yes,counts reps
+Reverse lunge,lb_17,yes,counts reps
+Forward lunge,lb_18,yes,counts reps
+Weighted seated knee extension,lb_19,yes,counts reps
+Band seated knee extension,lb_20,yes,counts reps
+Short arc quads,lb_21,yes,counts reps
+Inner range quads,lb_22,yes,counts reps
+Standing hamstring curl,lb_23,yes,counts reps
+Band hamstring curl,lb_24,yes,counts reps
+Prone hamstring curl,lb_25,yes,counts reps
+Weighted standing knee bend,lb_26,yes,counts reps
+Heel slides,lb_27,yes,counts reps
+Wall heel slides,lb_28,yes,counts reps
+Seated heel slides,lb_29,yes,counts reps
+Assisted heel slides,lb_30,yes,counts reps
+Standing march,lb_31,yes,counts reps
+Seated march,lb_32,yes,counts reps
+High knee march,lb_33,yes,counts reps
+Supine straight leg raise,lb_34,yes,counts reps
+Supine hip flexion,lb_35,yes,counts reps
+Band standing hip flexion,lb_36,yes,counts reps
+Seated hip flexion,lb_37,yes,counts reps
+Standing knee to chest,lb_38,yes,counts reps
+Hip hinge with stick,lb_39,yes,counts reps
+Good morning,lb_40,yes,counts reps
+Romanian deadlift,lb_41,yes,counts reps
+Band pull through,lb_42,yes,counts reps
+Kettlebell deadlift,lb_43,yes,counts reps
+Seated forward lean,lb_44,yes,counts reps
+Banded bridge,lb_45,yes,counts reps
+Ball squeeze bridge,lb_46,yes,counts reps
+Marching bridge hold,lb_47,yes,counts reps
+Feet raised bridge,lb_48,yes,counts reps
+Single leg bridge,lb_49,yes,counts reps
+Weighted bridge,lb_50,yes,counts reps
+Hammer curl,lb_51,yes,counts reps
+Reverse curl,lb_52,yes,counts reps
+Band bicep curl,lb_53,yes,counts reps
+Seated bicep curl,lb_54,yes,counts reps
+Assisted elbow bend,lb_55,yes,counts reps
+Gravity elbow flexion,lb_56,yes,counts reps
+Wall push-up,lb_57,yes,counts reps
+Counter push-up,lb_58,yes,counts reps
+Knee push-up,lb_59,yes,counts reps
+Full push-up,lb_60,yes,counts reps
+Chair dip,lb_61,yes,counts reps
+Band chest press,lb_62,yes,counts reps
+Supine chest press,lb_63,yes,counts reps
+Triceps kickback,lb_64,yes,counts reps
+Wand shoulder flexion,lb_65,yes,counts reps
+Band front raise,lb_66,yes,counts reps
+Weighted front raise,lb_67,yes,counts reps
+Seated front raise,lb_68,yes,counts reps
+Scaption raise,lb_69,yes,counts reps
+Supine shoulder flexion,lb_70,yes,counts reps
+Assisted pulley flexion,lb_71,yes,counts reps
+Wall slide flexion,lb_72,yes,counts reps
+Pendulum swings,lb_73,NO,no auto count
+Table slide flexion,lb_74,yes,counts reps
+Wand external rotation,lb_75,NO,no auto count
+Band external rotation,lb_76,NO,no auto count
+Band internal rotation,lb_77,NO,no auto count
+Side-lying external rotation,lb_78,NO,no auto count
+Sleeper stretch,lb_79,NO,no auto count
+Cross-body stretch,lb_80,yes,no auto count
+Doorway chest stretch,lb_81,yes,no auto count
+Towel behind-back stretch,lb_82,yes,no auto count
+Shoulder isometric flexion,lb_83,yes,no auto count
+Shoulder isometric extension,lb_84,yes,no auto count
+Shoulder isometric abduction,lb_85,NO,no auto count
+Shoulder isometric external rotation,lb_86,NO,no auto count
+Shoulder isometric internal rotation,lb_87,NO,no auto count
+Scapular squeeze,lb_88,NO,no auto count
+Scapular depression,lb_89,NO,no auto count
+Serratus punch,lb_90,yes,no auto count
+Shoulder shrug,lb_91,NO,no auto count
+Prone Y raise,lb_92,yes,counts reps
+Prone T raise,lb_93,NO,no auto count
+Band row,lb_94,yes,counts reps
+Band pull-apart,lb_95,NO,no auto count
+Forearm pronation,lb_96,NO,no auto count
+Forearm supination,lb_97,NO,no auto count
+Wrist flexion,lb_98,NO,no auto count
+Wrist extension,lb_99,NO,no auto count
+Wrist radial deviation,lb_100,NO,no auto count
+Wrist ulnar deviation,lb_101,NO,no auto count
+Wrist flexor stretch,lb_102,yes,no auto count
+Wrist extensor stretch,lb_103,yes,no auto count
+Eccentric wrist extension,lb_104,NO,no auto count
+Grip squeeze,lb_105,yes,counts reps
+Putty pinch,lb_106,yes,counts reps
+Finger abduction band,lb_107,yes,counts reps
+Tendon glides,lb_108,NO,no auto count
+Thumb opposition,lb_109,yes,counts reps
+Towel wringing,lb_110,NO,no auto count
+Median nerve glide,lb_111,yes,counts reps
+Ulnar nerve glide,lb_112,yes,counts reps
+Radial nerve glide,lb_113,yes,counts reps
+Quad set,lb_114,yes,no auto count
+Glute set,lb_115,yes,no auto count
+Hamstring set,lb_116,yes,no auto count
+Ankle pumps,lb_117,NO,no auto count
+Ankle circles,lb_118,NO,no auto count
+Towel toe curls,lb_119,NO,no auto count
+Marble pick-up,lb_120,NO,no auto count
+Short foot,lb_121,NO,no auto count
+Ankle band dorsiflexion,lb_122,NO,no auto count
+Ankle band plantarflexion,lb_123,NO,no auto count
+Ankle band inversion,lb_124,NO,no auto count
+Ankle band eversion,lb_125,NO,no auto count
+Seated heel raise,lb_126,yes,counts reps
+Eccentric heel drop,lb_127,yes,counts reps
+Soleus stretch,lb_128,yes,no auto count
+Gastrocnemius wall stretch,lb_129,yes,counts reps
+Plantar fascia stretch,lb_130,yes,counts reps
+Hamstring strap stretch,lb_131,yes,counts reps
+Prone quad stretch,lb_132,yes,counts reps
+Hip flexor stretch,lb_133,NO,no auto count
+Piriformis stretch,lb_134,yes,counts reps
+Adductor stretch,lb_135,NO,no auto count
+ITB stretch,lb_136,NO,no auto count
+Clamshell,lb_137,NO,no auto count
+Side-lying hip abduction,lb_138,NO,no auto count
+Standing side leg raise,lb_139,yes,counts reps
+Hip adduction squeeze,lb_140,NO,no auto count
+Side-lying hip adduction,lb_141,NO,no auto count
+Band side steps,lb_142,NO,no auto count
+Monster walk,lb_143,NO,no auto count
+Step up,lb_144,NO,no auto count
+Step down,lb_145,NO,no auto count
+Lateral step up,lb_146,NO,no auto count
+Single leg stance,lb_147,yes,counts reps
+Tandem stance,lb_148,yes,no auto count
+Tandem walk,lb_149,yes,no auto count
+Heel walking,lb_150,yes,no auto count
+Toe walking,lb_151,yes,no auto count
+Weight shifting,lb_152,NO,no auto count
+Wobble board balance,lb_153,NO,no auto count
+Patellar mobilisation,lb_154,NO,no auto count
+Chin tuck,lb_155,NO,no auto count
+Neck rotation,lb_156,NO,no auto count
+Neck side bend,lb_157,NO,no auto count
+Neck isometrics,lb_158,NO,no auto count
+Upper trapezius stretch,lb_159,NO,no auto count
+Levator scapulae stretch,lb_160,NO,no auto count
+Deep neck flexor lift,lb_161,NO,no auto count
+Pelvic tilt,lb_162,yes,no auto count
+Knee rolls,lb_163,NO,no auto count
+Single knee to chest,lb_164,yes,counts reps
+Double knee to chest,lb_165,yes,counts reps
+Cat camel,lb_166,NO,no auto count
+Child pose,lb_167,NO,no auto count
+Prone press-up,lb_168,yes,counts reps
+Prone on elbows,lb_169,yes,counts reps
+Standing back extension,lb_170,yes,counts reps
+Abdominal bracing,lb_171,NO,no auto count
+Dead bug,lb_172,yes,counts reps
+Bird dog,lb_173,yes,counts reps
+Front plank,lb_174,yes,no auto count
+Side plank,lb_175,NO,no auto count
+Curl-up,lb_176,yes,counts reps
+Pallof press,lb_177,NO,no auto count
+Thoracic extension over towel,lb_178,yes,counts reps
+Open book rotation,lb_179,NO,no auto count
+Seated trunk rotation,lb_180,NO,no auto count
+Diaphragmatic breathing,lb_181,yes,no auto count
+Pursed lip breathing,lb_182,NO,no auto count
+Thoracic expansion breathing,lb_183,NO,no auto count
+Incentive spirometry,lb_184,NO,no auto count
+Supported cough,lb_185,NO,no auto count
+Pelvic floor hold,lb_186,NO,no auto count
+Pelvic floor quick flicks,lb_187,NO,no auto count
+Log roll,lb_188,NO,no auto count
+Bed to chair transfer,lb_189,NO,no auto count
+Stationary cycling,lb_190,NO,no auto count
+Treadmill walking,lb_191,yes,no auto count
+Walking programme,lb_192,yes,no auto count

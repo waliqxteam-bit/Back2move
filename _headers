@@ -1,2 +1,5 @@
 /*
   Permissions-Policy: camera=(self), microphone=(self), fullscreen=(self)
+
+/index.html
+  Cache-Control: no-cache

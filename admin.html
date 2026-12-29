@@ -1,0 +1,25 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Back2Move admin</title>
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:auto;padding:16px;background:light-dark(#f6f8f7,#0e1514)}div.c{background:light-dark(#fff,#16201e);border:1px solid #8884;border-radius:18px;padding:14px;margin:10px 0}input,button{font:inherit;min-height:46px;border-radius:99px;padding:0 18px;border:1px solid #8886}button{background:#0b6b57;color:#fff;border:0;margin:6px 6px 0 0;font-weight:650}button.no{background:#b91c1c}input{width:100%;box-sizing:border-box}</style></head><body>
+<h1>Clinic approvals</h1>
+<form id="f"><input id="k" type="password" placeholder="Admin password" required><button>Open dashboard</button></form>
+<p id="m" role="status"></p><button id="n" hidden>Turn on alerts</button><div id="l"></div>
+<script>
+const API="https://back2move-api.waliqx-team-6e5.workers.dev/api/",$=i=>document.getElementById(i);
+let key="",seen=null,timer;
+async function call(fn,x){const r=await fetch(API+fn,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key,...x})}),j=await r.json();if(j.error)throw new Error(j.error);return j}
+function el(t,s,p){const e=document.createElement(t);e.textContent=s;p.appendChild(e);return e}
+async function load(){
+ try{const{clinics}=await call("admin_list"),wait=clinics.filter(c=>!c.approved);
+  $("f").hidden=true;$("n").hidden=!window.Notification||Notification.permission!=="default";
+  if(seen&&wait.some(c=>!seen.has(c.id))){navigator.vibrate&&navigator.vibrate(200);try{new Notification("Back2Move: new clinic request")}catch(e){}}
+  seen=new Set(wait.map(c=>c.id));document.title=(wait.length?"("+wait.length+") ":"")+"Back2Move admin";
+  $("m").textContent=wait.length+" waiting, "+(clinics.length-wait.length)+" approved. Checks every 30 seconds.";
+  $("l").textContent="";
+  for(const c of clinics){const d=el("div","",$("l"));d.className="c";el("strong",c.name,d);el("div","Physiotherapist: "+(c.doctors||"-"),d);el("div","Licence: "+(c.licence||"not given"),d);
+   if(c.approved){el("div","Approved",d);continue}
+   const act=(label,fn,cls)=>{const b=el("button",label,d);b.className=cls;b.onclick=async()=>{if(cls&&b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="Tap again to reject";return}b.disabled=true;try{await call(fn,{id:c.id})}catch(e){alert(e.message)}load()}};
+   act("Approve","admin_approve","");act("Reject","admin_reject","no")}
+ }catch(e){$("m").textContent=e.message;if(!seen){clearInterval(timer)}}}
+$("f").onsubmit=e=>{e.preventDefault();key=$("k").value;clearInterval(timer);load();timer=setInterval(load,30000)};
+$("n").onclick=async()=>{await Notification.requestPermission();$("n").hidden=true};
+</script></body></html>
